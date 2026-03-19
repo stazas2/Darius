@@ -3,12 +3,14 @@ import { createChildLogger } from '../../infrastructure/logging/index.js';
 
 const log = createChildLogger('hotkey');
 
-export type HotkeyCallback = () => void;
+export type HotkeyEvent = 'press' | 'release';
+export type HotkeyCallback = (event: HotkeyEvent) => void;
 
 export class HotkeyManager {
   private callback: HotkeyCallback | null = null;
   private isCtrlPressed = false;
   private isShiftPressed = false;
+  private isHotkeyActive = false;
 
   register(callback: HotkeyCallback): void {
     this.callback = callback;
@@ -22,9 +24,10 @@ export class HotkeyManager {
       }
 
       // Ctrl+Shift+D (D = 0x20 / 32)
-      if (e.keycode === 0x20 && this.isCtrlPressed && this.isShiftPressed) {
-        log.info('Hotkey triggered: Ctrl+Shift+D');
-        this.callback?.();
+      if (e.keycode === 0x20 && this.isCtrlPressed && this.isShiftPressed && !this.isHotkeyActive) {
+        this.isHotkeyActive = true;
+        log.info('Hotkey pressed: Ctrl+Shift+D');
+        this.callback?.('press');
       }
     });
 
@@ -34,6 +37,15 @@ export class HotkeyManager {
       }
       if (e.keycode === UiohookKey.Shift || e.keycode === UiohookKey.ShiftRight) {
         this.isShiftPressed = false;
+      }
+
+      // Release D or any modifier while hotkey was active → release event
+      if (this.isHotkeyActive) {
+        if (e.keycode === 0x20 || !this.isCtrlPressed || !this.isShiftPressed) {
+          this.isHotkeyActive = false;
+          log.info('Hotkey released');
+          this.callback?.('release');
+        }
       }
     });
 

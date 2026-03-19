@@ -6,8 +6,17 @@ export const providerConfigSchema = z.object({
   cacheTtlMs: z.number().int().nonnegative().default(300_000),
 });
 
+export const notionFieldMappingSchema = z.object({
+  title: z.string().optional(),
+  status: z.string().optional(),
+  priority: z.string().optional(),
+  due: z.string().optional(),
+  tags: z.string().optional(),
+});
+
 export const notionConfigSchema = providerConfigSchema.extend({
   databaseId: z.string().min(1),
+  fieldMapping: notionFieldMappingSchema.optional(),
 });
 
 export const calendarConfigSchema = providerConfigSchema.extend({
@@ -17,6 +26,10 @@ export const calendarConfigSchema = providerConfigSchema.extend({
 export const weatherConfigSchema = providerConfigSchema.extend({
   apiKey: z.string().min(1).optional(),
   city: z.string().min(1).default('Moscow'),
+});
+
+export const voiceConfigSchema = z.object({
+  mode: z.enum(['hold', 'continuous']).default('hold'),
 });
 
 export const loggingConfigSchema = z.object({
@@ -39,9 +52,13 @@ export const appConfigSchema = z.object({
   providers: providersSchema
     .or(z.undefined())
     .transform((v) => providersSchema.parse(v ?? {})),
+  voice: voiceConfigSchema
+    .or(z.undefined())
+    .transform((v) => voiceConfigSchema.parse(v ?? {})),
 });
 
 export type AppConfig = z.infer<typeof appConfigSchema>;
 export type NotionConfig = z.infer<typeof notionConfigSchema>;
 export type CalendarConfig = z.infer<typeof calendarConfigSchema>;
 export type WeatherConfig = z.infer<typeof weatherConfigSchema>;
+export type VoiceConfig = z.infer<typeof voiceConfigSchema>;

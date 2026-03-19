@@ -73,12 +73,16 @@ program
         const { ElevenLabsSTT, ElevenLabsTTS, EdgeTTS, FallbackTTS, VoiceSessionManager, HotkeyManager } =
           await import('./modules/voice/index.js');
 
+        const voiceMode = ctx.config.voice?.mode ?? 'hold';
         const stt = new ElevenLabsSTT();
         const tts = new FallbackTTS(new ElevenLabsTTS(), new EdgeTTS());
-        const voiceSession = new VoiceSessionManager(stt, tts, handler);
+        const voiceSession = new VoiceSessionManager(stt, tts, handler, voiceMode);
 
         const hotkey = new HotkeyManager();
-        hotkey.register(() => voiceSession.toggle());
+        hotkey.register((event) => {
+          if (event === 'press') voiceSession.onHotkeyPress();
+          else if (event === 'release') voiceSession.onHotkeyRelease();
+        });
 
         const { broadcastVoiceState } = await import('./interfaces/web/index.js');
         const { startOverlay, updateOverlay, stopOverlay } = await import('./interfaces/overlay/index.js');
@@ -95,7 +99,10 @@ program
           stopOverlay();
         });
 
-        console.log('Voice: Ctrl+Shift+D to toggle listening (say "Дариус" to give commands)');
+        const modeLabel = voiceMode === 'hold'
+          ? 'Voice: зажмите Ctrl+Shift+D и говорите, отпустите — обработка'
+          : 'Voice: Ctrl+Shift+D для включения, скажите "Дариус" для команды';
+        console.log(modeLabel);
       } catch (err) {
         ctx.logger.warn({ err: err instanceof Error ? err.message : err }, 'Voice init failed, running without voice');
       }
@@ -244,6 +251,46 @@ program
       }
     }
 
+    await ctx.lifecycle.shutdown();
+  });
+
+const notion = program
+  .command('notion')
+  .description('Notion integration tools');
+
+notion
+  .command('discover')
+  .description('Discover Notion database schema and auto-detect field mapping')
+  .action(async () => {
+    const ctx = await bootstrap();
+    const nc = ctx.config.providers.notion;
+    if (!nc || !process.env['NOTION_API_KEY']) {
+      console.error('Notion not configured. Set databaseId in config.yaml and NOTION_API_KEY in .env');
+      await ctx.lifecycle.shutdown();
+      return;
+    }
+
+    try {
+      const { NotionProvider } = await import('./modules/providers/notion/index.js');
+      const provider = new NotionProvider(nc);
+      const schema = await provider.discoverSchema();
+
+      console.log('\nNotion database fields:');
+      console.log('─'.repeat(50));
+      for (const field of schema) {
+        console.log(`  ${field.name.padEnd(25)} ${field.type}`);
+      }
+      console.log('─'.repeat(50));
+      console.log('\nAdd to config.yaml under providers.notion.fieldMapping:');
+      console.log('  fieldMapping:');
+      console.log('    title: "Name"       # property with type "title"');
+      console.log('    status: "Status"     # property with type "status" or "select"');
+      console.log('    priority: "Priority" # property with type "select" or "number"');
+      console.log('    due: "Due"           # property with type "date"');
+      console.log('    tags: "Tags"         # property with type "multi_select"');
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : err}`);
+    }
     await ctx.lifecycle.shutdown();
   });
 

@@ -1,5 +1,5 @@
 import { createChildLogger } from '../../infrastructure/logging/index.js';
-import { recordAudio, cancelRecording } from './audio-recorder.js';
+import { recordAudio, startRecording, cancelRecording, type RecordingHandle } from './audio-recorder.js';
 import { playAudioBuffer, stopPlayback } from './audio-player.js';
 import type { SpeechToTextAdapter } from './stt-adapter.js';
 import type { TextToSpeechAdapter } from './tts-adapter.js';
@@ -9,9 +9,11 @@ import { toSpeechText } from './speech-text.js';
 import { playBeep } from './audio-feedback.js';
 
 export type VoiceState = 'off' | 'idle' | 'listening' | 'transcribing' | 'processing' | 'speaking';
+export type VoiceMode = 'hold' | 'continuous';
 export type VoiceStateListener = (state: VoiceState) => void;
 
 const WAKE_WORDS = ['дариус', 'дариуc', 'darius', 'дарис', 'дариюс', 'дарус', 'даrius'];
+const WAKE_REGEX = /дар[иіь]?[уюy][сcз]/;
 
 const log = createChildLogger('voice-session');
 
@@ -20,15 +22,24 @@ export class VoiceSessionManager {
   private stateListeners: VoiceStateListener[] = [];
   private router = new CommandRouter();
   private active = false;
+  private mode: VoiceMode;
+  private currentRecording: RecordingHandle | null = null;
 
   constructor(
     private stt: SpeechToTextAdapter,
     private tts: TextToSpeechAdapter,
     private handler: CommandHandler,
-  ) {}
+    mode: VoiceMode = 'hold',
+  ) {
+    this.mode = mode;
+  }
 
-  getState(): VoiceState {
-    return this.state;
+  getState(): VoiceState { return this.state; }
+  getMode(): VoiceMode { return this.mode; }
+
+  setMode(mode: VoiceMode): void {
+    this.mode = mode;
+    log.info({ mode }, 'Voice mode changed');
   }
 
   onStateChange(listener: VoiceStateListener): void {
@@ -37,10 +48,77 @@ export class VoiceSessionManager {
 
   private setState(state: VoiceState): void {
     this.state = state;
-    for (const listener of this.stateListeners) {
-      listener(state);
+    for (const listener of this.stateListeners) listener(state);
+  }
+
+  // ── Hold mode: hotkey press/release ──
+
+  onHotkeyPress(): void {
+    if (this.mode === 'hold') {
+      this.startHoldRecording();
+    } else {
+      // Continuous mode: toggle on/off
+      this.toggle();
     }
   }
+
+  onHotkeyRelease(): void {
+    if (this.mode === 'hold') {
+      this.stopHoldRecording();
+    }
+    // In continuous mode, release does nothing
+  }
+
+  private startHoldRecording(): void {
+    if (this.state === 'listening' || this.state === 'transcribing' || this.state === 'processing') return;
+
+    this.active = true;
+    this.setState('listening');
+    log.info('Hold recording started');
+    this.currentRecording = startRecording(30000); // max 30s
+  }
+
+  private async stopHoldRecording(): Promise<void> {
+    if (!this.currentRecording) return;
+
+    const handle = this.currentRecording;
+    this.currentRecording = null;
+
+    try {
+      const recording = await handle.stop();
+
+      if (recording.isSilent || recording.buffer.length < 500) {
+        log.info('Hold recording was silent');
+        this.setState('off');
+        this.active = false;
+        return;
+      }
+
+      // Transcribe
+      this.setState('transcribing');
+      const transcription = await this.stt.transcribe(recording.buffer);
+      const text = transcription.text?.trim();
+
+      if (!text || text.length < 2) {
+        log.info('Empty transcription from hold recording');
+        this.setState('off');
+        this.active = false;
+        return;
+      }
+
+      log.info({ text }, 'Hold transcription');
+
+      // In hold mode, no wake word needed — direct command
+      await this.processCommand(text);
+    } catch (err) {
+      log.error({ err: err instanceof Error ? err.message : err }, 'Hold recording error');
+    }
+
+    this.setState('off');
+    this.active = false;
+  }
+
+  // ── Continuous mode: wake-word loop ──
 
   toggle(): void {
     if (this.active) {
@@ -54,13 +132,17 @@ export class VoiceSessionManager {
     if (this.active) return;
     this.active = true;
     this.setState('idle');
-    log.info('Voice session activated');
+    log.info('Voice session activated (continuous)');
     console.log('Голосовой режим включён. Скажите "Дариус" для команды.');
     void this.listenLoop();
   }
 
   deactivate(): void {
     this.active = false;
+    if (this.currentRecording) {
+      this.currentRecording.cancel();
+      this.currentRecording = null;
+    }
     cancelRecording();
     stopPlayback();
     this.setState('off');
@@ -71,19 +153,15 @@ export class VoiceSessionManager {
   private async listenLoop(): Promise<void> {
     while (this.active) {
       try {
-        // 1. Listen for a chunk
         this.setState('listening');
         const recording = await recordAudio(5000);
 
         if (!this.active) break;
-
-        // Skip silent recordings — don't waste API calls
         if (recording.isSilent || recording.buffer.length < 500) {
           this.setState('idle');
           continue;
         }
 
-        // 2. Transcribe
         this.setState('transcribing');
         const transcription = await this.stt.transcribe(recording.buffer);
 
@@ -93,107 +171,43 @@ export class VoiceSessionManager {
           continue;
         }
 
-        // Normalize Unicode (NFC) and strip non-essential chars for reliable matching
         const rawText = transcription.text.trim();
         const text = rawText.toLowerCase().normalize('NFC');
         const textClean = text.replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
-        log.info({ text: rawText, textClean, charCodes: [...textClean.slice(0, 15)].map(c => c.charCodeAt(0).toString(16)) }, 'Heard');
+        log.info({ text: rawText, textClean }, 'Heard');
 
-        // 3. Check for wake word (try both original and cleaned text)
-        let matchedWakeWord: string | null = null;
-        let matchText = textClean;
-        for (const ww of WAKE_WORDS) {
-          const wwClean = ww.normalize('NFC');
-          if (textClean.includes(wwClean)) {
-            matchedWakeWord = wwClean;
-            break;
-          }
-          if (text.includes(wwClean)) {
-            matchedWakeWord = wwClean;
-            matchText = text;
-            break;
-          }
-        }
-
-        // Also try regex for fuzzy match: дар[иіь]?[уюy][сcз]  ("и" optional — STT often drops it)
-        if (!matchedWakeWord) {
-          const fuzzy = /дар[иіь]?[уюy][сcз]/;
-          const m = textClean.match(fuzzy) ?? text.match(fuzzy);
-          if (m) {
-            matchedWakeWord = m[0];
-            matchText = m.input ?? textClean;
-          }
-        }
-
-        if (!matchedWakeWord) {
-          log.debug({ textClean }, 'No wake word found');
+        // Check wake word
+        const wakeMatch = this.findWakeWord(text, textClean);
+        if (!wakeMatch) {
           this.setState('idle');
           continue;
         }
 
-        log.info({ matchedWakeWord }, 'Wake word detected');
+        log.info({ matched: wakeMatch.word }, 'Wake word detected');
         playBeep();
 
-        // 4. Extract command after wake word
-        let commandText = matchText;
-        const wakeIdx = commandText.indexOf(matchedWakeWord);
-        if (wakeIdx !== -1) {
-          commandText = commandText.slice(wakeIdx + matchedWakeWord.length).replace(/^[,.\s]+/, '').trim();
+        // Extract command after wake word
+        let commandText = wakeMatch.text;
+        const idx = commandText.indexOf(wakeMatch.word);
+        if (idx !== -1) {
+          commandText = commandText.slice(idx + wakeMatch.word.length).replace(/^[,.\s]+/, '').trim();
         }
 
-        // If only wake word said, record command separately
+        // If only wake word, record follow-up command
         if (commandText.length < 2) {
           console.log('Слушаю команду...');
           this.setState('listening');
-          const cmdRecording = await recordAudio(7000);
-
+          const cmdRec = await recordAudio(7000);
           if (!this.active) break;
-          if (cmdRecording.isSilent) {
-            this.setState('idle');
-            continue;
-          }
+          if (cmdRec.isSilent) { this.setState('idle'); continue; }
 
           this.setState('transcribing');
-          const cmdTranscription = await this.stt.transcribe(cmdRecording.buffer);
-          commandText = cmdTranscription.text?.trim() ?? '';
-
-          if (commandText.length < 2) {
-            log.warn('Empty command after wake word');
-            this.setState('idle');
-            continue;
-          }
+          const cmdTx = await this.stt.transcribe(cmdRec.buffer);
+          commandText = cmdTx.text?.trim() ?? '';
+          if (commandText.length < 2) { this.setState('idle'); continue; }
         }
 
-        // 5. Route and execute
-        this.setState('processing');
-        console.log(`> ${commandText}`);
-        const intent = this.router.route(commandText);
-        log.info({ intent: intent.type, entities: intent.entities }, 'Intent resolved');
-
-        if (intent.type === 'stop') {
-          this.deactivate();
-          return;
-        }
-
-        const result = await this.handler.handle(intent);
-        console.log(result.text);
-
-        // 6. Speak response
-        const speechText = toSpeechText(result.speechText ?? result.text);
-        if (speechText && speechText.length < 500) {
-          this.setState('speaking');
-          try {
-            const audio = await this.tts.speak(speechText);
-            if (this.active) {
-              await playAudioBuffer(audio);
-              // Pause after TTS to avoid self-capture (mic picking up speaker)
-              await new Promise((r) => setTimeout(r, 800));
-            }
-          } catch (err) {
-            log.warn({ err: err instanceof Error ? err.message : err }, 'TTS playback failed');
-          }
-        }
-
+        await this.processCommand(commandText);
         this.setState('idle');
       } catch (err) {
         log.error({ err: err instanceof Error ? err.message : err }, 'Listen loop error');
@@ -201,5 +215,62 @@ export class VoiceSessionManager {
         if (this.active) this.setState('idle');
       }
     }
+  }
+
+  // ── Shared: process a voice command ──
+
+  private async processCommand(commandText: string): Promise<void> {
+    this.setState('processing');
+    console.log(`> ${commandText}`);
+
+    const intent = this.router.route(commandText);
+    log.info({ intent: intent.type, entities: intent.entities }, 'Intent resolved');
+
+    // Handle mode switching
+    if (intent.type === 'unknown' && /переключ|режим|mode/i.test(commandText)) {
+      const newMode = this.mode === 'hold' ? 'continuous' : 'hold';
+      this.setMode(newMode);
+      const modeText = newMode === 'hold' ? 'Режим зажатия клавиши' : 'Режим постоянного прослушивания';
+      console.log(modeText);
+      await this.speak(modeText);
+      return;
+    }
+
+    if (intent.type === 'stop') {
+      this.deactivate();
+      return;
+    }
+
+    const result = await this.handler.handle(intent);
+    console.log(result.text);
+
+    await this.speak(result.speechText ?? result.text);
+  }
+
+  private async speak(text: string): Promise<void> {
+    const speechText = toSpeechText(text);
+    if (!speechText || speechText.length >= 500) return;
+
+    this.setState('speaking');
+    try {
+      const audio = await this.tts.speak(speechText);
+      await playAudioBuffer(audio);
+      // Pause after TTS to prevent self-capture
+      await new Promise((r) => setTimeout(r, 600));
+    } catch (err) {
+      log.warn({ err: err instanceof Error ? err.message : err }, 'TTS playback failed');
+    }
+  }
+
+  private findWakeWord(text: string, textClean: string): { word: string; text: string } | null {
+    for (const ww of WAKE_WORDS) {
+      const wwNorm = ww.normalize('NFC');
+      if (textClean.includes(wwNorm)) return { word: wwNorm, text: textClean };
+      if (text.includes(wwNorm)) return { word: wwNorm, text };
+    }
+    // Fuzzy regex
+    const m = textClean.match(WAKE_REGEX) ?? text.match(WAKE_REGEX);
+    if (m) return { word: m[0], text: m.input ?? textClean };
+    return null;
   }
 }

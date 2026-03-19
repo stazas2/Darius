@@ -1,6 +1,6 @@
 # Darius
 
-Local-first desktop orchestration assistant for Windows. Aggregates tasks, meetings, weather, and system context into a daily briefing. Supports text commands via CLI and web UI, and voice commands with wake word "Дариус".
+Local-first desktop voice assistant for Windows. Aggregates tasks, meetings, weather, and system context into a daily briefing. Two voice modes: push-to-talk and continuous listening with wake word "Дариус". Web dashboard, system tray, desktop overlay.
 
 ## Quick Start
 
@@ -13,59 +13,92 @@ Set up `.env` (copy from `.env.example`):
 ```bash
 cp .env.example .env
 # Fill in ELEVENLABS_API_KEY for voice features
+# Fill in NOTION_API_KEY + databaseId for Notion tasks
 ```
 
 Run:
 
 ```bash
+npx tsx src/cli.ts serve                # main mode: web UI + tray + voice
+npx tsx src/cli.ts serve --no-voice     # without voice
 npx tsx src/cli.ts briefing             # daily briefing in console
 npx tsx src/cli.ts ask "какая погода?"  # text command
-npx tsx src/cli.ts serve                # web UI + tray + voice
-npx tsx src/cli.ts serve --no-voice     # without voice
 npx tsx src/cli.ts status               # app status + metrics
 npx tsx src/cli.ts providers-test       # test all providers
 npx tsx src/cli.ts config-validate      # validate config
+npx tsx src/cli.ts notion discover      # discover Notion DB fields
 npx tsx src/cli.ts startup enable       # register Windows autostart
-pnpm test                               # run 42 tests
+pnpm test                               # run tests
 ```
 
 ## Voice
 
-When running `serve` with `ELEVENLABS_API_KEY` set:
+Two modes, set in `config/config.yaml` → `voice.mode`:
 
-- **Ctrl+Shift+D** toggles voice mode on/off
-- Say **"Дариус"** followed by a command (e.g. "Дариус, какая погода?")
-- Beep confirms wake word detection
-- Response is spoken back via TTS (ElevenLabs, with edge-tts fallback)
-- Desktop overlay circle shows current state (green = listening, blue = speaking, etc.)
+### Hold mode (default)
+- **Зажмите Ctrl+Shift+D** и говорите
+- **Отпустите** — Darius обрабатывает команду и отвечает голосом
+- Не нужен wake word — всё что сказано идёт как команда
 
-Voice features require no external dependencies (audio recording via Windows winmm.dll, playback via PowerShell).
+### Continuous mode
+- **Ctrl+Shift+D** включает/выключает режим
+- Darius слушает постоянно, ждёт wake word **"Дариус"**
+- "Дариус, какая погода?" → ответ голосом
+
+### Общее
+- Beep подтверждает распознавание
+- Ответ озвучивается через TTS (ElevenLabs, edge-tts fallback)
+- Desktop overlay показывает состояние (зелёный = слушает, синий = говорит)
+- Переключение режима голосом: "Дариус, переключи режим"
+- Нет внешних зависимостей для записи (winmm.dll через PowerShell)
+
+## Notion Integration
+
+Notion provider поддерживает динамический маппинг полей:
+
+1. Запустите `npx tsx src/cli.ts notion discover` для просмотра полей вашей БД
+2. Provider автоматически определяет поля по названиям (Name, Status, Due...)
+3. Или задайте маппинг вручную в `config.yaml`:
+
+```yaml
+providers:
+  notion:
+    databaseId: ${NOTION_DATABASE_ID}
+    fieldMapping:
+      title: "Название задачи"
+      status: "Статус"
+      priority: "Приоритет"
+      due: "Дедлайн"
+      tags: "Теги"
+```
 
 ## Architecture
 
 ```
 src/
-  app/                      — bootstrap, lifecycle, startup (autostart, instance guard)
+  app/                      — bootstrap, lifecycle, startup
   core/
-    domain/                 — Task, Meeting, WeatherSnapshot, DailyContext, DailyBriefing
+    domain/                 — Task, Meeting, WeatherSnapshot, DailyContext
     contracts/              — ContextProvider<T> interface
     errors/                 — AppError, ProviderError, ConfigError
   modules/
     briefing/               — BriefingGenerator, console formatter
-    commands/               — CommandRouter (regex intent matching), CommandHandler
+    commands/               — CommandRouter (intent matching), CommandHandler
     providers/
-      notion/               — tasks from Notion API
+      notion/               — tasks from Notion API (dynamic field mapping)
       calendar/             — meetings from ICS URL
       weather/              — weather from wttr.in (free, no key)
       system/               — time, day of week, online status
       context-aggregator.ts — parallel fetch with graceful degradation
     voice/
-      stt-adapter.ts        — ElevenLabs Speech-to-Text
+      stt-adapter.ts        — ElevenLabs REST STT
+      stt-streaming.ts      — ElevenLabs WebSocket streaming STT (realtime)
       tts-adapter.ts        — ElevenLabs TTS + edge-tts fallback
-      audio-recorder.ts     — mic recording via PowerShell/winmm.dll
+      audio-recorder.ts     — recording via PowerShell/winmm.dll (hold + fixed)
+      audio-stream.ts       — real-time PCM streaming from mic
       audio-player.ts       — playback via PowerShell MediaPlayer
-      voice-session.ts      — continuous listening, wake word, state machine
-      hotkey.ts             — global Ctrl+Shift+D via uiohook-napi
+      voice-session.ts      — hold mode + continuous mode, state machine
+      hotkey.ts             — global Ctrl+Shift+D press/release via uiohook-napi
       speech-text.ts        — symbol-to-speech normalization
       audio-feedback.ts     — beep on wake word detection
   infrastructure/
@@ -88,15 +121,23 @@ Edit `config/config.yaml`:
 ```yaml
 language: ru
 dataDir: ./data
+
+voice:
+  mode: hold       # hold (push-to-talk) | continuous (wake word)
+
 logging:
   level: info
   pretty: true
+
 providers:
   weather:
     city: Moscow
     cacheTtlMs: 1800000
   # notion:
   #   databaseId: ${NOTION_DATABASE_ID}
+  #   fieldMapping:     # optional — auto-detects if omitted
+  #     title: "Name"
+  #     status: "Status"
   # calendar:
   #   icsUrl: ${CALENDAR_ICS_URL}
 ```
@@ -128,9 +169,9 @@ All providers are optional. If one fails, the system returns partial data with w
 - **Cache:** TTL with stale-while-revalidate
 - **CLI:** commander
 - **Web:** Fastify + WebSocket
-- **Voice:** ElevenLabs STT/TTS, edge-tts fallback, uiohook-napi
+- **Voice:** ElevenLabs STT/TTS (REST + WebSocket streaming), edge-tts fallback, uiohook-napi
 - **UI:** system tray (systray2), desktop overlay (WinForms), web dashboard
-- **Tests:** vitest (42 tests)
+- **Tests:** vitest
 
 ## Roadmap
 
@@ -139,6 +180,8 @@ All providers are optional. If one fails, the system returns partial data with w
 - [x] Phase 2 — Command router (text commands via CLI)
 - [x] Phase 3 — UI + tray (localhost web + system tray)
 - [x] Phase 4 — Startup automation (Windows autostart, instance guard)
-- [x] Phase 5 — Voice MVP (wake word, STT/TTS, overlay, continuous listening)
+- [x] Phase 5 — Voice MVP (STT/TTS, hotkey, continuous listening)
 - [ ] Phase 6 — Profiles (workflow automation)
 - [x] Phase 7 — Hardening (retry, stale cache, diagnostics, metrics)
+- [x] Voice polish — push-to-talk, WebSocket streaming STT, overlay, mode switching
+- [x] Notion — dynamic field mapping, schema discovery

@@ -12,6 +12,13 @@ export interface RecordingResult {
   isSilent: boolean;
 }
 
+export interface RecordingHandle {
+  /** Signal to stop recording, returns the recorded audio */
+  stop(): Promise<RecordingResult>;
+  /** Cancel recording, discard audio */
+  cancel(): void;
+}
+
 let activeProcess: ChildProcess | null = null;
 
 export function cancelRecording(): void {
@@ -22,11 +29,9 @@ export function cancelRecording(): void {
   }
 }
 
-// Check RMS volume of 16-bit PCM audio (after 44-byte WAV header)
 function computeRms(wavBuffer: Buffer): number {
   const pcm = wavBuffer.subarray(44);
   if (pcm.length < 2) return 0;
-
   let sumSq = 0;
   const samples = pcm.length / 2;
   for (let i = 0; i < pcm.length - 1; i += 2) {
@@ -36,10 +41,11 @@ function computeRms(wavBuffer: Buffer): number {
   return Math.sqrt(sumSq / samples);
 }
 
-// RMS threshold — below this is considered silence/noise
 const SILENCE_THRESHOLD = 500;
 
-function buildRecordScript(outputPath: string, durationSeconds: number): string {
+function buildRecordScript(outputPath: string, stopFilePath: string, maxDurationMs: number): string {
+  const outEsc = outputPath.replace(/\\/g, '\\\\');
+  const stopEsc = stopFilePath.replace(/\\/g, '\\\\');
   return `
 Add-Type @"
 using System;
@@ -47,145 +53,145 @@ using System.IO;
 using System.Runtime.InteropServices;
 
 public class WavRecorder {
-    [DllImport("winmm.dll")]
-    private static extern int waveInOpen(ref IntPtr hWaveIn, int deviceId, ref WAVEFORMATEX lpFormat, IntPtr dwCallback, IntPtr dwInstance, int dwFlags);
-    [DllImport("winmm.dll")]
-    private static extern int waveInPrepareHeader(IntPtr hWaveIn, ref WAVEHDR lpWaveHdr, int uSize);
-    [DllImport("winmm.dll")]
-    private static extern int waveInAddBuffer(IntPtr hWaveIn, ref WAVEHDR lpWaveHdr, int uSize);
-    [DllImport("winmm.dll")]
-    private static extern int waveInStart(IntPtr hWaveIn);
-    [DllImport("winmm.dll")]
-    private static extern int waveInStop(IntPtr hWaveIn);
-    [DllImport("winmm.dll")]
-    private static extern int waveInClose(IntPtr hWaveIn);
-    [DllImport("winmm.dll")]
-    private static extern int waveInUnprepareHeader(IntPtr hWaveIn, ref WAVEHDR lpWaveHdr, int uSize);
+    [DllImport("winmm.dll")] private static extern int waveInOpen(ref IntPtr h, int id, ref WAVEFORMATEX f, IntPtr cb, IntPtr inst, int flags);
+    [DllImport("winmm.dll")] private static extern int waveInPrepareHeader(IntPtr h, ref WAVEHDR hdr, int sz);
+    [DllImport("winmm.dll")] private static extern int waveInAddBuffer(IntPtr h, ref WAVEHDR hdr, int sz);
+    [DllImport("winmm.dll")] private static extern int waveInStart(IntPtr h);
+    [DllImport("winmm.dll")] private static extern int waveInStop(IntPtr h);
+    [DllImport("winmm.dll")] private static extern int waveInClose(IntPtr h);
+    [DllImport("winmm.dll")] private static extern int waveInUnprepareHeader(IntPtr h, ref WAVEHDR hdr, int sz);
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct WAVEFORMATEX {
-        public short wFormatTag;
-        public short nChannels;
-        public int nSamplesPerSec;
-        public int nAvgBytesPerSec;
-        public short nBlockAlign;
-        public short wBitsPerSample;
-        public short cbSize;
-    }
-
+    private struct WAVEFORMATEX { public short wFormatTag; public short nChannels; public int nSamplesPerSec; public int nAvgBytesPerSec; public short nBlockAlign; public short wBitsPerSample; public short cbSize; }
     [StructLayout(LayoutKind.Sequential)]
-    private struct WAVEHDR {
-        public IntPtr lpData;
-        public int dwBufferLength;
-        public int dwBytesRecorded;
-        public IntPtr dwUser;
-        public int dwFlags;
-        public int dwLoops;
-        public IntPtr lpNext;
-        public IntPtr reserved;
-    }
+    private struct WAVEHDR { public IntPtr lpData; public int dwBufferLength; public int dwBytesRecorded; public IntPtr dwUser; public int dwFlags; public int dwLoops; public IntPtr lpNext; public IntPtr reserved; }
 
-    public static void Record(string path, int durationMs) {
-        int sampleRate = 16000;
-        int channels = 1;
-        int bitsPerSample = 16;
-        int bufferSize = sampleRate * channels * (bitsPerSample / 8) * (durationMs / 1000 + 1);
-
-        var format = new WAVEFORMATEX();
-        format.wFormatTag = 1;
-        format.nChannels = (short)channels;
-        format.nSamplesPerSec = sampleRate;
-        format.nAvgBytesPerSec = sampleRate * channels * (bitsPerSample / 8);
-        format.nBlockAlign = (short)(channels * (bitsPerSample / 8));
-        format.wBitsPerSample = (short)bitsPerSample;
-        format.cbSize = 0;
-
-        IntPtr hWaveIn = IntPtr.Zero;
-        int result = waveInOpen(ref hWaveIn, -1, ref format, IntPtr.Zero, IntPtr.Zero, 0);
-        if (result != 0) throw new Exception("waveInOpen failed: " + result);
-
-        IntPtr buffer = Marshal.AllocHGlobal(bufferSize);
-        var header = new WAVEHDR();
-        header.lpData = buffer;
-        header.dwBufferLength = bufferSize;
-
-        waveInPrepareHeader(hWaveIn, ref header, Marshal.SizeOf(header));
-        waveInAddBuffer(hWaveIn, ref header, Marshal.SizeOf(header));
-        waveInStart(hWaveIn);
-
-        System.Threading.Thread.Sleep(durationMs);
-
-        waveInStop(hWaveIn);
-        waveInUnprepareHeader(hWaveIn, ref header, Marshal.SizeOf(header));
-        waveInClose(hWaveIn);
-
-        int recorded = header.dwBytesRecorded;
-        byte[] data = new byte[recorded];
-        Marshal.Copy(buffer, data, 0, recorded);
-        Marshal.FreeHGlobal(buffer);
-
-        using (var fs = new FileStream(path, FileMode.Create)) {
-            using (var bw = new BinaryWriter(fs)) {
-                bw.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));
-                bw.Write(36 + recorded);
-                bw.Write(System.Text.Encoding.ASCII.GetBytes("WAVE"));
-                bw.Write(System.Text.Encoding.ASCII.GetBytes("fmt "));
-                bw.Write(16);
-                bw.Write((short)1);
-                bw.Write((short)channels);
-                bw.Write(sampleRate);
-                bw.Write(sampleRate * channels * (bitsPerSample / 8));
-                bw.Write((short)(channels * (bitsPerSample / 8)));
-                bw.Write((short)bitsPerSample);
-                bw.Write(System.Text.Encoding.ASCII.GetBytes("data"));
-                bw.Write(recorded);
-                bw.Write(data);
-            }
+    public static void Record(string path, string stopFile, int maxMs) {
+        int sr = 48000, ch = 1, bps = 16;
+        int bufSz = sr * ch * (bps/8) * (maxMs/1000 + 2);
+        var fmt = new WAVEFORMATEX { wFormatTag=1, nChannels=(short)ch, nSamplesPerSec=sr, nAvgBytesPerSec=sr*ch*(bps/8), nBlockAlign=(short)(ch*(bps/8)), wBitsPerSample=(short)bps, cbSize=0 };
+        IntPtr hIn = IntPtr.Zero;
+        if (waveInOpen(ref hIn, -1, ref fmt, IntPtr.Zero, IntPtr.Zero, 0) != 0) throw new Exception("waveInOpen failed");
+        IntPtr buf = Marshal.AllocHGlobal(bufSz);
+        var hdr = new WAVEHDR { lpData=buf, dwBufferLength=bufSz };
+        waveInPrepareHeader(hIn, ref hdr, Marshal.SizeOf(hdr));
+        waveInAddBuffer(hIn, ref hdr, Marshal.SizeOf(hdr));
+        waveInStart(hIn);
+        int elapsed = 0;
+        while (elapsed < maxMs) { System.Threading.Thread.Sleep(50); elapsed += 50; if (File.Exists(stopFile)) break; }
+        waveInStop(hIn); waveInUnprepareHeader(hIn, ref hdr, Marshal.SizeOf(hdr)); waveInClose(hIn);
+        int rec = hdr.dwBytesRecorded; byte[] data = new byte[rec]; Marshal.Copy(buf, data, 0, rec); Marshal.FreeHGlobal(buf);
+        using (var fs = new FileStream(path, FileMode.Create)) using (var bw = new BinaryWriter(fs)) {
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("RIFF")); bw.Write(36+rec);
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("WAVE")); bw.Write(System.Text.Encoding.ASCII.GetBytes("fmt ")); bw.Write(16);
+            bw.Write((short)1); bw.Write((short)ch); bw.Write(sr); bw.Write(sr*ch*(bps/8)); bw.Write((short)(ch*(bps/8))); bw.Write((short)bps);
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("data")); bw.Write(rec); bw.Write(data);
         }
     }
 }
 "@
-[WavRecorder]::Record("${outputPath.replace(/\\/g, '\\\\')}", ${durationSeconds * 1000})
+[WavRecorder]::Record("${outEsc}", "${stopEsc}", ${maxDurationMs})
 `;
 }
 
-export async function recordAudio(maxDurationMs: number = 7000): Promise<RecordingResult> {
-  const tmpFile = path.join(os.tmpdir(), `darius-rec-${Date.now()}.wav`);
-  const durationSec = Math.ceil(maxDurationMs / 1000);
-  const script = buildRecordScript(tmpFile, durationSec);
+function readAndCleanup(tmpFile: string, startTime: number): RecordingResult {
+  const durationMs = Math.round(performance.now() - startTime);
+  const buffer = fs.readFileSync(tmpFile);
+  fs.unlinkSync(tmpFile);
+  const rms = computeRms(buffer);
+  const isSilent = rms < SILENCE_THRESHOLD;
+  log.info({ durationMs, bytes: buffer.length, rms: Math.round(rms), isSilent }, 'Recording complete');
+  return { buffer, durationMs, isSilent };
+}
 
+/**
+ * Push-to-talk: start recording, return handle to stop later.
+ * Recording runs until handle.stop() is called or maxDuration reached.
+ */
+export function startRecording(maxDurationMs: number = 30000): RecordingHandle {
+  const tmpFile = path.join(os.tmpdir(), `darius-rec-${Date.now()}.wav`);
+  const stopFile = path.join(os.tmpdir(), `darius-stop-${Date.now()}`);
+  const script = buildRecordScript(tmpFile, stopFile, maxDurationMs);
   const startTime = performance.now();
-  log.info({ maxDurationMs }, 'Recording started');
+
+  log.info({ maxDurationMs, mode: 'hold' }, 'Recording started (push-to-talk)');
+
+  let resolved = false;
+  let resolveFn: (r: RecordingResult) => void;
+  let rejectFn: (e: Error) => void;
+  const promise = new Promise<RecordingResult>((res, rej) => { resolveFn = res; rejectFn = rej; });
+
+  const proc = execFile('powershell', ['-NoProfile', '-Command', script], { timeout: maxDurationMs + 5000 }, (err) => {
+    activeProcess = null;
+    if (resolved) return;
+    resolved = true;
+    try { fs.unlinkSync(stopFile); } catch { /* ignore */ }
+
+    if (err) {
+      try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+      if ((err as NodeJS.ErrnoException).killed || err.message.includes('killed')) {
+        resolveFn({ buffer: Buffer.alloc(0), durationMs: Math.round(performance.now() - startTime), isSilent: true });
+      } else {
+        rejectFn(err as Error);
+      }
+      return;
+    }
+
+    try {
+      resolveFn(readAndCleanup(tmpFile, startTime));
+    } catch (e) {
+      rejectFn(e instanceof Error ? e : new Error(String(e)));
+    }
+  });
+
+  activeProcess = proc;
+
+  return {
+    async stop() {
+      // Create stop file → C# loop detects it and exits gracefully
+      try { fs.writeFileSync(stopFile, ''); } catch { /* ignore */ }
+      log.info('Stop signal sent');
+      return promise;
+    },
+    cancel() {
+      resolved = true;
+      if (proc && !proc.killed) proc.kill();
+      try { fs.unlinkSync(stopFile); } catch { /* ignore */ }
+      try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+    },
+  };
+}
+
+/**
+ * Fixed-duration recording (for continuous/wake-word mode).
+ * Records for exactly maxDurationMs then returns.
+ */
+export async function recordAudio(maxDurationMs: number = 5000): Promise<RecordingResult> {
+  const tmpFile = path.join(os.tmpdir(), `darius-rec-${Date.now()}.wav`);
+  const stopFile = path.join(os.tmpdir(), `darius-stop-${Date.now()}-never`); // won't be created
+  const script = buildRecordScript(tmpFile, stopFile, maxDurationMs);
+  const startTime = performance.now();
+
+  log.info({ maxDurationMs, mode: 'fixed' }, 'Recording started');
 
   return new Promise<RecordingResult>((resolve, reject) => {
     activeProcess = execFile('powershell', ['-NoProfile', '-Command', script], { timeout: maxDurationMs + 5000 }, (err) => {
       activeProcess = null;
-      const durationMs = Math.round(performance.now() - startTime);
 
       if (err) {
         try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
-        // Killed process = cancelled, not an error
         if ((err as NodeJS.ErrnoException).killed || err.message.includes('killed')) {
-          resolve({ buffer: Buffer.alloc(0), durationMs, isSilent: true });
-          return;
+          resolve({ buffer: Buffer.alloc(0), durationMs: Math.round(performance.now() - startTime), isSilent: true });
+        } else {
+          reject(err);
         }
-        log.error({ err: err.message }, 'Recording failed');
-        reject(err);
         return;
       }
 
       try {
-        const buffer = fs.readFileSync(tmpFile);
-        fs.unlinkSync(tmpFile);
-
-        const rms = computeRms(buffer);
-        const isSilent = rms < SILENCE_THRESHOLD;
-        log.info({ durationMs, bytes: buffer.length, rms: Math.round(rms), isSilent }, 'Recording complete');
-
-        resolve({ buffer, durationMs, isSilent });
-      } catch (readErr) {
-        log.error({ err: readErr instanceof Error ? readErr.message : readErr }, 'Failed to read recording');
-        reject(readErr);
+        resolve(readAndCleanup(tmpFile, startTime));
+      } catch (e) {
+        reject(e);
       }
     });
   });
