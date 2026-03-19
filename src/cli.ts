@@ -54,7 +54,8 @@ program
   .description('Start web UI server with system tray')
   .option('-p, --port <number>', 'Port number', '3120')
   .option('--no-tray', 'Disable system tray icon')
-  .action(async (opts: { port: string; tray: boolean }) => {
+  .option('--no-voice', 'Disable voice (hotkey + STT/TTS)')
+  .action(async (opts: { port: string; tray: boolean; voice: boolean }) => {
     const ctx = await bootstrap(undefined, { singleInstance: true });
     const handler = createHandler(ctx);
     const port = parseInt(opts.port, 10);
@@ -65,6 +66,32 @@ program
     if (opts.tray) {
       const { createTray } = await import('./interfaces/tray/index.js');
       await createTray(ctx, port);
+    }
+
+    if (opts.voice && process.env['ELEVENLABS_API_KEY']) {
+      try {
+        const { ElevenLabsSTT, ElevenLabsTTS, EdgeTTS, FallbackTTS, VoiceSessionManager, HotkeyManager } =
+          await import('./modules/voice/index.js');
+
+        const stt = new ElevenLabsSTT();
+        const tts = new FallbackTTS(new ElevenLabsTTS(), new EdgeTTS());
+        const voiceSession = new VoiceSessionManager(stt, tts, handler);
+
+        const hotkey = new HotkeyManager();
+        hotkey.register(() => void voiceSession.activate());
+
+        voiceSession.onStateChange((state) => {
+          ctx.logger.debug({ voiceState: state }, 'Voice state changed');
+        });
+
+        ctx.lifecycle.onShutdown(() => hotkey.destroy());
+
+        console.log('Voice: Ctrl+Shift+D to activate');
+      } catch (err) {
+        ctx.logger.warn({ err: err instanceof Error ? err.message : err }, 'Voice init failed, running without voice');
+      }
+    } else if (opts.voice) {
+      ctx.logger.info('Voice disabled: ELEVENLABS_API_KEY not set');
     }
 
     console.log(`Darius UI: http://127.0.0.1:${port}`);
