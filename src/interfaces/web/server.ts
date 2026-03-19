@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifyCors from '@fastify/cors';
+import fastifyWebsocket from '@fastify/websocket';
+import type { WebSocket } from 'ws';
 import type { AppContext } from '../../app/bootstrap.js';
 import { CommandRouter } from '../../modules/commands/index.js';
 import { CommandHandler } from '../../modules/commands/handler.js';
@@ -14,6 +16,18 @@ export interface WebServerOptions {
   host: string;
 }
 
+// Broadcast voice state to all connected WebSocket clients
+const wsClients = new Set<WebSocket>();
+
+export function broadcastVoiceState(state: string, text?: string): void {
+  const msg = JSON.stringify({ type: 'voiceState', state, text });
+  for (const ws of wsClients) {
+    if (ws.readyState === 1) {
+      ws.send(msg);
+    }
+  }
+}
+
 export async function createWebServer(
   ctx: AppContext,
   handler: CommandHandler,
@@ -23,9 +37,15 @@ export async function createWebServer(
   const router = new CommandRouter();
 
   await app.register(fastifyCors, { origin: true });
+  await app.register(fastifyWebsocket);
   await app.register(fastifyStatic, {
     root: path.join(__dirname, 'public'),
     prefix: '/',
+  });
+
+  app.get('/ws', { websocket: true }, (socket) => {
+    wsClients.add(socket);
+    socket.on('close', () => wsClients.delete(socket));
   });
 
   app.get('/api/briefing', async () => {
@@ -60,6 +80,8 @@ export async function createWebServer(
   ctx.logger.info({ port: options.port }, 'Web server started');
 
   ctx.lifecycle.onShutdown(async () => {
+    for (const ws of wsClients) ws.close();
+    wsClients.clear();
     await app.close();
     ctx.logger.info('Web server stopped');
   });

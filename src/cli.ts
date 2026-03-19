@@ -78,15 +78,24 @@ program
         const voiceSession = new VoiceSessionManager(stt, tts, handler);
 
         const hotkey = new HotkeyManager();
-        hotkey.register(() => void voiceSession.activate());
+        hotkey.register(() => voiceSession.toggle());
+
+        const { broadcastVoiceState } = await import('./interfaces/web/index.js');
+        const { startOverlay, updateOverlay, stopOverlay } = await import('./interfaces/overlay/index.js');
+        startOverlay();
 
         voiceSession.onStateChange((state) => {
-          ctx.logger.debug({ voiceState: state }, 'Voice state changed');
+          broadcastVoiceState(state);
+          updateOverlay(state);
         });
 
-        ctx.lifecycle.onShutdown(() => hotkey.destroy());
+        ctx.lifecycle.onShutdown(() => {
+          voiceSession.deactivate();
+          hotkey.destroy();
+          stopOverlay();
+        });
 
-        console.log('Voice: Ctrl+Shift+D to activate');
+        console.log('Voice: Ctrl+Shift+D to toggle listening (say "Дариус" to give commands)');
       } catch (err) {
         ctx.logger.warn({ err: err instanceof Error ? err.message : err }, 'Voice init failed, running without voice');
       }

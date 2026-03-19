@@ -26,6 +26,47 @@
       letter-spacing: 0.08em;
     }
 
+    /* Voice indicator */
+    #voiceIndicator {
+      max-width: 520px;
+      width: 100%;
+      margin-bottom: 1rem;
+      padding: 0.7rem 1.2rem;
+      border-radius: 10px;
+      font-size: 0.9rem;
+      display: none;
+      align-items: center;
+      gap: 0.6rem;
+      transition: all 0.2s ease;
+    }
+    #voiceIndicator.active { display: flex; }
+
+    #voiceIndicator .pulse {
+      width: 10px; height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    #voiceIndicator.listening   { background: #1a2420; border: 1px solid #2a4a3a; color: #6ecf8e; }
+    #voiceIndicator.listening .pulse { background: #4ecf6e; animation: pulse 1s infinite; }
+
+    #voiceIndicator.transcribing { background: #1a1a28; border: 1px solid #3a3a5a; color: #8888dd; }
+    #voiceIndicator.transcribing .pulse { background: #6666cc; animation: pulse 0.5s infinite; }
+
+    #voiceIndicator.processing  { background: #28201a; border: 1px solid #4a3a2a; color: #ccaa66; }
+    #voiceIndicator.processing .pulse { background: #ccaa44; animation: pulse 0.7s infinite; }
+
+    #voiceIndicator.speaking    { background: #1a2028; border: 1px solid #2a3a5a; color: #66aadd; }
+    #voiceIndicator.speaking .pulse { background: #4488cc; animation: pulse 0.8s infinite; }
+
+    #voiceIndicator.idle        { background: #1a1a1e; border: 1px solid #2a2a3a; color: #777; }
+    #voiceIndicator.idle .pulse { background: #555; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.7); }
+    }
+
     #briefing {
       background: #1a1a24;
       border: 1px solid #2a2a3a;
@@ -115,11 +156,16 @@
 <body>
   <h1>DARIUS</h1>
 
+  <div id="voiceIndicator">
+    <span class="pulse"></span>
+    <span id="voiceLabel">...</span>
+  </div>
+
   <div id="briefing"><span class="loading">Загрузка...</span></div>
 
   <form class="ask-form" id="askForm">
     <input type="text" id="askInput" placeholder="Спросите что-нибудь..." autocomplete="off">
-    <button type="submit">→</button>
+    <button type="submit">&rarr;</button>
   </form>
 
   <div id="response"></div>
@@ -131,7 +177,44 @@
 
   <script>
     const API = '';
+    const VOICE_LABELS = {
+      off:          'Голос выключен',
+      idle:         'Жду "Дариус"...',
+      listening:    'Слушаю...',
+      transcribing: 'Распознаю...',
+      processing:   'Думаю...',
+      speaking:     'Говорю...',
+    };
 
+    // --- WebSocket for voice state ---
+    function connectWS() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${location.host}/ws`);
+
+      ws.onmessage = (e) => {
+        try {
+          const msg = JSON.parse(e.data);
+          if (msg.type === 'voiceState') {
+            updateVoiceIndicator(msg.state, msg.text);
+          }
+        } catch {}
+      };
+
+      ws.onclose = () => setTimeout(connectWS, 2000);
+      ws.onerror = () => ws.close();
+    }
+
+    function updateVoiceIndicator(state, text) {
+      const el = document.getElementById('voiceIndicator');
+      const label = document.getElementById('voiceLabel');
+
+      el.className = state === 'off' ? '' : `active ${state}`;
+      label.textContent = text || VOICE_LABELS[state] || state;
+    }
+
+    connectWS();
+
+    // --- Briefing ---
     async function loadBriefing() {
       try {
         const res = await fetch(`${API}/api/briefing`);
@@ -143,9 +226,7 @@
     }
 
     function renderBriefing(text) {
-      // The text comes as console-formatted, let's display it cleanly
       const el = document.getElementById('briefing');
-      // Strip box-drawing characters and clean up
       const clean = text
         .replace(/[┌┐├┤└┘│─]/g, '')
         .replace(/Дневной брифинг/g, '')
@@ -159,11 +240,11 @@
           html += `<div class="greeting">${line}</div>`;
         } else if (line.startsWith('Сейчас')) {
           html += `<div class="time">${line}</div>`;
-        } else if (line.startsWith('⚠')) {
+        } else if (line.startsWith('\u26A0')) {
           html += `<div class="warning">${line}</div>`;
-        } else if (line.startsWith('•')) {
+        } else if (line.startsWith('\u2022')) {
           html += `<div class="task-item">${line}</div>`;
-        } else if (line.startsWith('→')) {
+        } else if (line.startsWith('\u2192')) {
           html += `<div class="task-item" style="color:#7ecfcf">${line}</div>`;
         } else if (line.includes(':')) {
           const [label, ...rest] = line.split(':');
@@ -176,20 +257,22 @@
       el.innerHTML = html;
     }
 
+    // --- Status ---
     async function loadStatus() {
       try {
         const res = await fetch(`${API}/api/status`);
         const data = await res.json();
         document.getElementById('statusState').innerHTML =
-          `<span class="online">● ${data.state}</span>`;
+          `<span class="online">\u25CF ${data.state}</span>`;
         document.getElementById('statusProviders').textContent =
           data.providers.length ? data.providers.join(', ') : 'no providers';
       } catch {
         document.getElementById('statusState').innerHTML =
-          '<span class="offline">● offline</span>';
+          '<span class="offline">\u25CF offline</span>';
       }
     }
 
+    // --- Ask form ---
     document.getElementById('askForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const input = document.getElementById('askInput');

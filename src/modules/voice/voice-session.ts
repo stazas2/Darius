@@ -1,20 +1,24 @@
 import { createChildLogger } from '../../infrastructure/logging/index.js';
-import { recordAudio } from './audio-recorder.js';
+import { recordAudio, cancelRecording } from './audio-recorder.js';
 import { playAudioBuffer, stopPlayback } from './audio-player.js';
 import type { SpeechToTextAdapter } from './stt-adapter.js';
 import type { TextToSpeechAdapter } from './tts-adapter.js';
 import { CommandRouter } from '../commands/index.js';
 import { CommandHandler } from '../commands/handler.js';
+import { toSpeechText } from './speech-text.js';
 
-export type VoiceState = 'idle' | 'listening' | 'transcribing' | 'processing' | 'speaking';
+export type VoiceState = 'off' | 'idle' | 'listening' | 'transcribing' | 'processing' | 'speaking';
 export type VoiceStateListener = (state: VoiceState) => void;
+
+const WAKE_WORDS = ['дариус', 'дариуc', 'darius', 'дарис', 'дариюс'];
 
 const log = createChildLogger('voice-session');
 
 export class VoiceSessionManager {
-  private state: VoiceState = 'idle';
+  private state: VoiceState = 'off';
   private stateListeners: VoiceStateListener[] = [];
   private router = new CommandRouter();
+  private active = false;
 
   constructor(
     private stt: SpeechToTextAdapter,
@@ -37,71 +41,161 @@ export class VoiceSessionManager {
     }
   }
 
-  async activate(): Promise<void> {
-    if (this.state !== 'idle') {
-      log.warn({ state: this.state }, 'Voice session already active');
-      return;
+  toggle(): void {
+    if (this.active) {
+      this.deactivate();
+    } else {
+      this.activate();
     }
+  }
 
-    try {
-      // 1. Stop any current playback
-      stopPlayback();
+  activate(): void {
+    if (this.active) return;
+    this.active = true;
+    this.setState('idle');
+    log.info('Voice session activated');
+    console.log('Голосовой режим включён. Скажите "Дариус" для команды.');
+    void this.listenLoop();
+  }
 
-      // 2. Record
-      this.setState('listening');
-      log.info('Listening...');
-      const recording = await recordAudio(7000);
+  deactivate(): void {
+    this.active = false;
+    cancelRecording();
+    stopPlayback();
+    this.setState('off');
+    log.info('Voice session deactivated');
+    console.log('Голосовой режим выключен.');
+  }
 
-      if (recording.buffer.length < 1000) {
-        log.warn('Recording too short, ignoring');
-        this.setState('idle');
-        return;
-      }
+  private async listenLoop(): Promise<void> {
+    while (this.active) {
+      try {
+        // 1. Listen for a chunk
+        this.setState('listening');
+        const recording = await recordAudio(5000);
 
-      // 3. Transcribe
-      this.setState('transcribing');
-      const transcription = await this.stt.transcribe(recording.buffer);
-      log.info({ text: transcription.text }, 'Transcribed');
+        if (!this.active) break;
 
-      if (!transcription.text || transcription.text.length < 2) {
-        log.warn('Empty transcription, ignoring');
-        this.setState('idle');
-        return;
-      }
-
-      // 4. Route and execute
-      this.setState('processing');
-      const intent = this.router.route(transcription.text);
-      log.info({ intent: intent.type }, 'Intent resolved');
-
-      // Handle stop command
-      if (intent.type === 'stop') {
-        stopPlayback();
-        this.setState('idle');
-        return;
-      }
-
-      const result = await this.handler.handle(intent);
-
-      // 5. Speak response
-      const speechText = result.speechText ?? result.text;
-      if (speechText && speechText.length < 500) {
-        this.setState('speaking');
-        try {
-          const audio = await this.tts.speak(speechText);
-          await playAudioBuffer(audio);
-        } catch (err) {
-          log.warn({ err: err instanceof Error ? err.message : err }, 'TTS playback failed');
+        // Skip silent recordings — don't waste API calls
+        if (recording.isSilent || recording.buffer.length < 500) {
+          this.setState('idle');
+          continue;
         }
-      }
 
-      // 6. Console output (always)
-      console.log(`\n> ${transcription.text}`);
-      console.log(result.text);
-    } catch (err) {
-      log.error({ err: err instanceof Error ? err.message : err }, 'Voice session error');
-    } finally {
-      this.setState('idle');
+        // 2. Transcribe
+        this.setState('transcribing');
+        const transcription = await this.stt.transcribe(recording.buffer);
+
+        if (!this.active) break;
+        if (!transcription.text || transcription.text.length < 2) {
+          this.setState('idle');
+          continue;
+        }
+
+        // Normalize Unicode (NFC) and strip non-essential chars for reliable matching
+        const rawText = transcription.text.trim();
+        const text = rawText.toLowerCase().normalize('NFC');
+        const textClean = text.replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
+        log.info({ text: rawText, textClean, charCodes: [...textClean.slice(0, 15)].map(c => c.charCodeAt(0).toString(16)) }, 'Heard');
+
+        // 3. Check for wake word (try both original and cleaned text)
+        let matchedWakeWord: string | null = null;
+        let matchText = textClean;
+        for (const ww of WAKE_WORDS) {
+          const wwClean = ww.normalize('NFC');
+          if (textClean.includes(wwClean)) {
+            matchedWakeWord = wwClean;
+            break;
+          }
+          if (text.includes(wwClean)) {
+            matchedWakeWord = wwClean;
+            matchText = text;
+            break;
+          }
+        }
+
+        // Also try regex for fuzzy match: дар[иі][уy][сc]
+        if (!matchedWakeWord) {
+          const fuzzy = /дар[иіь][уюy][сcз]/;
+          const m = textClean.match(fuzzy) ?? text.match(fuzzy);
+          if (m) {
+            matchedWakeWord = m[0];
+            matchText = m.input ?? textClean;
+          }
+        }
+
+        if (!matchedWakeWord) {
+          log.debug({ textClean }, 'No wake word found');
+          this.setState('idle');
+          continue;
+        }
+
+        log.info({ matchedWakeWord }, 'Wake word detected');
+
+        // 4. Extract command after wake word
+        let commandText = matchText;
+        const wakeIdx = commandText.indexOf(matchedWakeWord);
+        if (wakeIdx !== -1) {
+          commandText = commandText.slice(wakeIdx + matchedWakeWord.length).replace(/^[,.\s]+/, '').trim();
+        }
+
+        // If only wake word said, record command separately
+        if (commandText.length < 2) {
+          console.log('Слушаю команду...');
+          this.setState('listening');
+          const cmdRecording = await recordAudio(7000);
+
+          if (!this.active) break;
+          if (cmdRecording.isSilent) {
+            this.setState('idle');
+            continue;
+          }
+
+          this.setState('transcribing');
+          const cmdTranscription = await this.stt.transcribe(cmdRecording.buffer);
+          commandText = cmdTranscription.text?.trim() ?? '';
+
+          if (commandText.length < 2) {
+            log.warn('Empty command after wake word');
+            this.setState('idle');
+            continue;
+          }
+        }
+
+        // 5. Route and execute
+        this.setState('processing');
+        console.log(`> ${commandText}`);
+        const intent = this.router.route(commandText);
+        log.info({ intent: intent.type, entities: intent.entities }, 'Intent resolved');
+
+        if (intent.type === 'stop') {
+          this.deactivate();
+          return;
+        }
+
+        const result = await this.handler.handle(intent);
+        console.log(result.text);
+
+        // 6. Speak response
+        const speechText = toSpeechText(result.speechText ?? result.text);
+        if (speechText && speechText.length < 500) {
+          this.setState('speaking');
+          try {
+            const audio = await this.tts.speak(speechText);
+            if (this.active) {
+              await playAudioBuffer(audio);
+            }
+          } catch (err) {
+            log.warn({ err: err instanceof Error ? err.message : err }, 'TTS playback failed');
+          }
+        }
+
+        this.setState('idle');
+      } catch (err) {
+        log.error({ err: err instanceof Error ? err.message : err }, 'Listen loop error');
+        await new Promise((r) => setTimeout(r, 1000));
+        if (this.active) this.setState('idle');
+      }
     }
   }
 }
