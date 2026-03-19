@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Darius</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: #0f0f14;
+      color: #e0e0e8;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 2rem;
+    }
+
+    h1 {
+      font-size: 1.4rem;
+      font-weight: 500;
+      color: #8888aa;
+      margin-bottom: 1.5rem;
+      letter-spacing: 0.08em;
+    }
+
+    #briefing {
+      background: #1a1a24;
+      border: 1px solid #2a2a3a;
+      border-radius: 12px;
+      padding: 1.5rem 2rem;
+      max-width: 520px;
+      width: 100%;
+      white-space: pre-wrap;
+      font-size: 0.95rem;
+      line-height: 1.7;
+      min-height: 120px;
+    }
+
+    #briefing .greeting { color: #7ecfcf; font-size: 1.15rem; font-weight: 500; }
+    #briefing .time { color: #888; font-size: 0.85rem; }
+    #briefing .section { margin-top: 0.8rem; }
+    #briefing .label { color: #8888aa; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; }
+    #briefing .value { color: #e0e0e8; }
+    #briefing .warning { color: #cc8844; font-size: 0.85rem; margin-top: 0.6rem; }
+    #briefing .task-item { padding-left: 1rem; color: #ccccdd; }
+
+    .ask-form {
+      display: flex;
+      gap: 0.5rem;
+      max-width: 520px;
+      width: 100%;
+      margin-top: 1.2rem;
+    }
+
+    .ask-form input {
+      flex: 1;
+      padding: 0.6rem 1rem;
+      background: #1a1a24;
+      border: 1px solid #2a2a3a;
+      border-radius: 8px;
+      color: #e0e0e8;
+      font-size: 0.9rem;
+      outline: none;
+    }
+    .ask-form input:focus { border-color: #4a4a6a; }
+    .ask-form input::placeholder { color: #555; }
+
+    .ask-form button {
+      padding: 0.6rem 1.2rem;
+      background: #2a2a3a;
+      border: 1px solid #3a3a4a;
+      border-radius: 8px;
+      color: #aaa;
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    .ask-form button:hover { background: #3a3a4a; color: #ddd; }
+
+    #response {
+      max-width: 520px;
+      width: 100%;
+      margin-top: 0.8rem;
+      padding: 1rem 1.5rem;
+      background: #1a1a24;
+      border: 1px solid #2a2a3a;
+      border-radius: 12px;
+      font-size: 0.9rem;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      display: none;
+    }
+
+    .status-bar {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      padding: 0.4rem 1rem;
+      background: #12121a;
+      border-top: 1px solid #1e1e2e;
+      font-size: 0.75rem;
+      color: #555;
+      display: flex;
+      justify-content: space-between;
+    }
+    .status-bar .online { color: #4a8; }
+    .status-bar .offline { color: #a44; }
+
+    .loading { color: #666; font-style: italic; }
+  </style>
+</head>
+<body>
+  <h1>DARIUS</h1>
+
+  <div id="briefing"><span class="loading">Загрузка...</span></div>
+
+  <form class="ask-form" id="askForm">
+    <input type="text" id="askInput" placeholder="Спросите что-нибудь..." autocomplete="off">
+    <button type="submit">→</button>
+  </form>
+
+  <div id="response"></div>
+
+  <div class="status-bar">
+    <span id="statusState">...</span>
+    <span id="statusProviders"></span>
+  </div>
+
+  <script>
+    const API = '';
+
+    async function loadBriefing() {
+      try {
+        const res = await fetch(`${API}/api/briefing`);
+        const data = await res.json();
+        renderBriefing(data.text);
+      } catch (e) {
+        document.getElementById('briefing').innerHTML = '<span class="warning">Не удалось загрузить брифинг</span>';
+      }
+    }
+
+    function renderBriefing(text) {
+      // The text comes as console-formatted, let's display it cleanly
+      const el = document.getElementById('briefing');
+      // Strip box-drawing characters and clean up
+      const clean = text
+        .replace(/[┌┐├┤└┘│─]/g, '')
+        .replace(/Дневной брифинг/g, '')
+        .trim();
+
+      const lines = clean.split('\n').map(l => l.trim()).filter(Boolean);
+      let html = '';
+
+      for (const line of lines) {
+        if (line.startsWith('Добр')) {
+          html += `<div class="greeting">${line}</div>`;
+        } else if (line.startsWith('Сейчас')) {
+          html += `<div class="time">${line}</div>`;
+        } else if (line.startsWith('⚠')) {
+          html += `<div class="warning">${line}</div>`;
+        } else if (line.startsWith('•')) {
+          html += `<div class="task-item">${line}</div>`;
+        } else if (line.startsWith('→')) {
+          html += `<div class="task-item" style="color:#7ecfcf">${line}</div>`;
+        } else if (line.includes(':')) {
+          const [label, ...rest] = line.split(':');
+          html += `<div class="section"><span class="label">${label}:</span> <span class="value">${rest.join(':').trim()}</span></div>`;
+        } else {
+          html += `<div class="section"><span class="value">${line}</span></div>`;
+        }
+      }
+
+      el.innerHTML = html;
+    }
+
+    async function loadStatus() {
+      try {
+        const res = await fetch(`${API}/api/status`);
+        const data = await res.json();
+        document.getElementById('statusState').innerHTML =
+          `<span class="online">● ${data.state}</span>`;
+        document.getElementById('statusProviders').textContent =
+          data.providers.length ? data.providers.join(', ') : 'no providers';
+      } catch {
+        document.getElementById('statusState').innerHTML =
+          '<span class="offline">● offline</span>';
+      }
+    }
+
+    document.getElementById('askForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('askInput');
+      const text = input.value.trim();
+      if (!text) return;
+
+      const respEl = document.getElementById('response');
+      respEl.style.display = 'block';
+      respEl.textContent = '...';
+
+      try {
+        const res = await fetch(`${API}/api/ask`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text }),
+        });
+        const data = await res.json();
+        respEl.textContent = data.text;
+      } catch {
+        respEl.textContent = 'Ошибка соединения';
+      }
+
+      input.value = '';
+    });
+
+    loadBriefing();
+    loadStatus();
+  </script>
+</body>
+</html>

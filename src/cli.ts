@@ -50,6 +50,28 @@ program
   });
 
 program
+  .command('serve')
+  .description('Start web UI server with system tray')
+  .option('-p, --port <number>', 'Port number', '3120')
+  .option('--no-tray', 'Disable system tray icon')
+  .action(async (opts: { port: string; tray: boolean }) => {
+    const ctx = await bootstrap();
+    const handler = createHandler(ctx);
+    const port = parseInt(opts.port, 10);
+
+    const { createWebServer } = await import('./interfaces/web/index.js');
+    await createWebServer(ctx, handler, { port, host: '127.0.0.1' });
+
+    if (opts.tray) {
+      const { createTray } = await import('./interfaces/tray/index.js');
+      await createTray(ctx, port);
+    }
+
+    console.log(`Darius UI: http://127.0.0.1:${port}`);
+    console.log('Press Ctrl+C to stop');
+  });
+
+program
   .command('status')
   .description('Show application status')
   .action(async () => {
