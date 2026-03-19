@@ -1,4 +1,5 @@
-import SysTray from 'systray2';
+import SysTrayPkg from 'systray2';
+const SysTray = (SysTrayPkg as unknown as { default: typeof SysTrayPkg }).default ?? SysTrayPkg;
 import { createChildLogger } from '../../infrastructure/logging/index.js';
 import type { AppContext } from '../../app/bootstrap.js';
 

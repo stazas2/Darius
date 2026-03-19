@@ -55,7 +55,7 @@ program
   .option('-p, --port <number>', 'Port number', '3120')
   .option('--no-tray', 'Disable system tray icon')
   .action(async (opts: { port: string; tray: boolean }) => {
-    const ctx = await bootstrap();
+    const ctx = await bootstrap(undefined, { singleInstance: true });
     const handler = createHandler(ctx);
     const port = parseInt(opts.port, 10);
 
@@ -69,6 +69,43 @@ program
 
     console.log(`Darius UI: http://127.0.0.1:${port}`);
     console.log('Press Ctrl+C to stop');
+  });
+
+const startup = program
+  .command('startup')
+  .description('Manage Windows startup registration');
+
+startup
+  .command('enable')
+  .description('Register Darius to start with Windows')
+  .action(async () => {
+    const ctx = await bootstrap();
+    const { enableStartup } = await import('./app/startup/index.js');
+    enableStartup();
+    console.log('Darius will now start with Windows.');
+    await ctx.lifecycle.shutdown();
+  });
+
+startup
+  .command('disable')
+  .description('Remove Darius from Windows startup')
+  .action(async () => {
+    const ctx = await bootstrap();
+    const { disableStartup } = await import('./app/startup/index.js');
+    disableStartup();
+    console.log('Darius removed from Windows startup.');
+    await ctx.lifecycle.shutdown();
+  });
+
+startup
+  .command('status')
+  .description('Check if Darius is registered for Windows startup')
+  .action(async () => {
+    const ctx = await bootstrap();
+    const { isStartupEnabled } = await import('./app/startup/index.js');
+    const enabled = isStartupEnabled();
+    console.log(`Startup: ${enabled ? 'enabled' : 'disabled'}`);
+    await ctx.lifecycle.shutdown();
   });
 
 program

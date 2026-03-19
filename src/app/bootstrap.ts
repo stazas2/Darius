@@ -3,15 +3,22 @@ import { loadConfig, type AppConfig } from '../infrastructure/config/index.js';
 import { initLogger } from '../infrastructure/logging/index.js';
 import { initStore } from '../infrastructure/persistence/index.js';
 import { LifecycleManager } from './lifecycle.js';
+import { InstanceGuard } from './startup/instance-guard.js';
 import type pino from 'pino';
+
+export interface BootstrapOptions {
+  singleInstance?: boolean;
+}
 
 export interface AppContext {
   config: AppConfig;
   logger: pino.Logger;
   lifecycle: LifecycleManager;
+  startupDurationMs: number;
 }
 
-export async function bootstrap(baseDir?: string): Promise<AppContext> {
+export async function bootstrap(baseDir?: string, options?: BootstrapOptions): Promise<AppContext> {
+  const startTime = performance.now();
   const root = baseDir ?? process.cwd();
 
   // 1. Load config
@@ -33,9 +40,20 @@ export async function bootstrap(baseDir?: string): Promise<AppContext> {
     logger.info('Persistence flushed');
   });
 
-  // 5. Ready
-  lifecycle.transition('ready');
-  logger.info('Darius ready');
+  // 5. Single instance guard (for long-running modes)
+  if (options?.singleInstance) {
+    const guard = new InstanceGuard(dataDir);
+    if (!guard.acquire()) {
+      logger.error('Another instance is already running. Exiting.');
+      process.exit(1);
+    }
+    lifecycle.onShutdown(() => guard.release());
+  }
 
-  return { config, logger, lifecycle };
+  // 6. Ready
+  lifecycle.transition('ready');
+  const startupDurationMs = Math.round(performance.now() - startTime);
+  logger.info({ startupDurationMs }, 'Darius ready');
+
+  return { config, logger, lifecycle, startupDurationMs };
 }
