@@ -1,0 +1,22 @@
+language: ru
+dataDir: ./data
+
+logging:
+  level: info
+  pretty: true
+
+providers:
+  # notion:
+  #   databaseId: ${NOTION_DATABASE_ID}
+  #   timeoutMs: 10000
+  #   cacheTtlMs: 300000
+
+  # calendar:
+  #   icsUrl: ${CALENDAR_ICS_URL}
+  #   timeoutMs: 10000
+  #   cacheTtlMs: 600000
+
+  weather:
+    city: Moscow
+    timeoutMs: 10000
+    cacheTtlMs: 1800000
