@@ -1,11 +1,10 @@
 import { Command } from 'commander';
-import { bootstrap } from './app/index.js';
-import { SystemProvider } from './modules/providers/system/index.js';
+import { bootstrap, type AppContext } from './app/index.js';
 import { WeatherProvider } from './modules/providers/weather/index.js';
 import { NotionProvider } from './modules/providers/notion/index.js';
 import { CalendarProvider } from './modules/providers/calendar/index.js';
-import { ContextAggregator } from './modules/providers/context-aggregator.js';
-import { BriefingGenerator, formatBriefingForConsole } from './modules/briefing/index.js';
+import { CommandRouter } from './modules/commands/index.js';
+import { CommandHandler } from './modules/commands/handler.js';
 
 const program = new Command();
 
@@ -19,27 +18,34 @@ program
   .description('Generate and display the daily briefing')
   .action(async () => {
     const ctx = await bootstrap();
-
     try {
-      const systemProvider = new SystemProvider();
-      const systemResult = await systemProvider.fetch();
-      const system = systemResult.data;
-
-      const aggregator = new ContextAggregator({
-        tasks: createNotionProvider(ctx.config),
-        meetings: createCalendarProvider(ctx.config),
-        weather: createWeatherProvider(ctx.config),
-      });
-
-      const context = await aggregator.aggregate();
-      const generator = new BriefingGenerator();
-      const briefing = generator.generate(context, system);
-
-      console.log(formatBriefingForConsole(briefing));
+      const handler = createHandler(ctx);
+      const router = new CommandRouter();
+      const intent = router.route('что у меня сегодня');
+      const result = await handler.handle(intent);
+      console.log(result.text);
     } catch (err) {
       ctx.logger.error({ err }, 'Briefing generation failed');
     }
+    await ctx.lifecycle.shutdown();
+  });
 
+program
+  .command('ask <text>')
+  .description('Ask Darius a question or give a command')
+  .action(async (text: string) => {
+    const ctx = await bootstrap();
+    try {
+      const router = new CommandRouter();
+      const intent = router.route(text);
+      ctx.logger.info({ intent: intent.type, confidence: intent.confidence, entities: intent.entities }, 'Intent resolved');
+
+      const handler = createHandler(ctx);
+      const result = await handler.handle(intent);
+      console.log(result.text);
+    } catch (err) {
+      ctx.logger.error({ err }, 'Command execution failed');
+    }
     await ctx.lifecycle.shutdown();
   });
 
@@ -61,7 +67,15 @@ program
 
 program.parse();
 
-// Factory helpers — create providers only if configured
+// --- Factories ---
+
+function createHandler(ctx: AppContext): CommandHandler {
+  return new CommandHandler(ctx, {
+    tasks: () => createNotionProvider(ctx.config),
+    meetings: () => createCalendarProvider(ctx.config),
+    weather: () => createWeatherProvider(ctx.config),
+  });
+}
 
 function createNotionProvider(config: { providers: Record<string, unknown> }) {
   const nc = config.providers['notion'] as { enabled: boolean; databaseId: string; timeoutMs: number; cacheTtlMs: number } | undefined;
