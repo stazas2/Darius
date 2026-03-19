@@ -3,6 +3,7 @@ import type { WeatherSnapshot } from '../../../core/domain/weather.js';
 import { ProviderError } from '../../../core/errors/index.js';
 import { getCached, setCache } from '../../../infrastructure/cache/index.js';
 import { createChildLogger } from '../../../infrastructure/logging/index.js';
+import { withRetry } from '../../../infrastructure/retry.js';
 
 interface WttrCurrentCondition {
   temp_C: string;
@@ -39,13 +40,33 @@ export class WeatherProvider implements ContextProvider<WeatherSnapshot> {
   }
 
   async fetch(): Promise<ProviderResult<WeatherSnapshot>> {
-    const cached = await getCached<WeatherSnapshot>(CACHE_KEY);
-    if (cached) {
+    // Stale grace: 10 minutes after TTL expires, still return stale data
+    const cached = await getCached<WeatherSnapshot>(CACHE_KEY, 600_000);
+    if (cached && !cached.isStale) {
       this.log.debug('Returning cached weather');
-      return { data: cached, fromCache: true, fetchedAt: new Date(cached.fetchedAt), warnings: [] };
+      return { data: cached.data, fromCache: true, fetchedAt: new Date(cached.data.fetchedAt), warnings: [] };
     }
 
     try {
+      const fresh = await withRetry(() => this.fetchFromApi(), 'weather', { maxAttempts: 2 });
+      return fresh;
+    } catch (err) {
+      // If we have stale data, return it with a warning instead of failing
+      if (cached) {
+        this.log.warn('Returning stale weather data');
+        return {
+          data: cached.data,
+          fromCache: true,
+          fetchedAt: new Date(cached.data.fetchedAt),
+          warnings: ['weather: using stale data'],
+        };
+      }
+      if (err instanceof ProviderError) throw err;
+      throw new ProviderError('weather', 'Failed to fetch weather', err);
+    }
+  }
+
+  private async fetchFromApi(): Promise<ProviderResult<WeatherSnapshot>> {
       const url = `https://wttr.in/${encodeURIComponent(this.config.city)}?format=j1&lang=ru`;
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), this.config.timeoutMs);
@@ -83,9 +104,5 @@ export class WeatherProvider implements ContextProvider<WeatherSnapshot> {
       this.log.info({ city: this.config.city, temp: snapshot.temperatureC }, 'Weather fetched');
 
       return { data: snapshot, fromCache: false, fetchedAt: snapshot.fetchedAt, warnings: [] };
-    } catch (err) {
-      if (err instanceof ProviderError) throw err;
-      throw new ProviderError('weather', 'Failed to fetch weather', err);
-    }
   }
 }

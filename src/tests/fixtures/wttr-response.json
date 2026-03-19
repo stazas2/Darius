@@ -1,0 +1,10 @@
+{
+  "current_condition": [
+    {
+      "temp_C": "12",
+      "weatherDesc": [{ "value": "Partly cloudy" }],
+      "lang_ru": [{ "value": "Переменная облачность" }],
+      "windspeedKmph": "15"
+    }
+  ]
+}

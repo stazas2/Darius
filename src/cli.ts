@@ -146,17 +146,104 @@ startup
 
 program
   .command('status')
-  .description('Show application status')
+  .description('Show application status and metrics')
   .action(async () => {
     const ctx = await bootstrap();
+    const { getMetricsSnapshot } = await import('./infrastructure/metrics.js');
+    const m = getMetricsSnapshot();
+
     console.log(`State: ${ctx.lifecycle.getState()}`);
     console.log(`Language: ${ctx.config.language}`);
-    console.log(`Data dir: ${ctx.config.dataDir}`);
     console.log(`Log level: ${ctx.config.logging.level}`);
     const providers = Object.entries(ctx.config.providers)
       .filter(([, v]) => v !== undefined)
       .map(([k]) => k);
     console.log(`Providers: ${providers.length > 0 ? providers.join(', ') : 'none configured'}`);
+    console.log(`\nMetrics:`);
+    console.log(`  Startups: ${m.startupCount}`);
+    console.log(`  Last startup: ${m.lastStartupAt || 'never'} (${m.lastStartupDurationMs}ms)`);
+    for (const [id, p] of Object.entries(m.providerFetches)) {
+      const avg = p.success > 0 ? Math.round(p.totalMs / (p.success + p.failure)) : 0;
+      console.log(`  Provider ${id}: ${p.success} ok, ${p.failure} fail, avg ${avg}ms`);
+    }
+    if (Object.keys(m.commandsExecuted).length > 0) {
+      console.log(`  Commands: ${JSON.stringify(m.commandsExecuted)}`);
+    }
+    await ctx.lifecycle.shutdown();
+  });
+
+program
+  .command('config-validate')
+  .description('Validate configuration file')
+  .action(async () => {
+    try {
+      const ctx = await bootstrap();
+      console.log('Config: valid');
+      const providers = Object.entries(ctx.config.providers)
+        .filter(([, v]) => v !== undefined)
+        .map(([k]) => k);
+      console.log(`Providers configured: ${providers.length > 0 ? providers.join(', ') : 'none'}`);
+
+      const checks: string[] = [];
+      if (ctx.config.providers.notion && !process.env['NOTION_API_KEY']) {
+        checks.push('Notion configured but NOTION_API_KEY not set');
+      }
+      if (!process.env['ELEVENLABS_API_KEY']) {
+        checks.push('ELEVENLABS_API_KEY not set (voice will be disabled)');
+      }
+      if (checks.length > 0) {
+        console.log('\nWarnings:');
+        for (const c of checks) console.log(`  - ${c}`);
+      }
+      await ctx.lifecycle.shutdown();
+    } catch (err) {
+      console.error(`Config error: ${err instanceof Error ? err.message : err}`);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('providers-test')
+  .description('Test all configured providers')
+  .action(async () => {
+    const ctx = await bootstrap();
+
+    const tests: Array<{ name: string; fn: () => Promise<void> }> = [];
+
+    if (ctx.config.providers.weather) {
+      tests.push({
+        name: 'weather (wttr.in)',
+        fn: async () => {
+          const wc = ctx.config.providers.weather!;
+          const { WeatherProvider } = await import('./modules/providers/weather/index.js');
+          const p = new WeatherProvider(wc);
+          const result = await p.fetch();
+          console.log(`    ${result.data.temperatureC}°C, ${result.data.condition}`);
+        },
+      });
+    }
+
+    tests.push({
+      name: 'system',
+      fn: async () => {
+        const { SystemProvider } = await import('./modules/providers/system/index.js');
+        const p = new SystemProvider();
+        const result = await p.fetch();
+        console.log(`    ${result.data.dayOfWeekRu}, online: ${result.data.isOnline}`);
+      },
+    });
+
+    for (const test of tests) {
+      const start = performance.now();
+      try {
+        process.stdout.write(`  ${test.name}... `);
+        await test.fn();
+        console.log(`OK (${Math.round(performance.now() - start)}ms)`);
+      } catch (err) {
+        console.log(`FAIL (${err instanceof Error ? err.message : err})`);
+      }
+    }
+
     await ctx.lifecycle.shutdown();
   });
 

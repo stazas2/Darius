@@ -1,0 +1,37 @@
+{
+  "results": [
+    {
+      "id": "task-001",
+      "url": "https://notion.so/task-001",
+      "properties": {
+        "Name": { "title": [{ "plain_text": "Написать тесты" }] },
+        "Status": { "status": { "name": "In Progress" } },
+        "Priority": { "select": { "name": "High" } },
+        "Due": { "date": { "start": "2026-03-19" } },
+        "Tags": { "multi_select": [{ "name": "dev" }, { "name": "testing" }] }
+      }
+    },
+    {
+      "id": "task-002",
+      "url": "https://notion.so/task-002",
+      "properties": {
+        "Name": { "title": [{ "plain_text": "Ревью PR" }] },
+        "Status": { "status": { "name": "To Do" } },
+        "Priority": { "select": { "name": "Medium" } },
+        "Due": { "date": { "start": "2026-03-19" } },
+        "Tags": { "multi_select": [] }
+      }
+    },
+    {
+      "id": "task-003",
+      "url": null,
+      "properties": {
+        "Name": { "title": [{ "plain_text": "Закрытая задача" }] },
+        "Status": { "status": { "name": "Done" } },
+        "Priority": { "select": null },
+        "Due": { "date": null },
+        "Tags": { "multi_select": [] }
+      }
+    }
+  ]
+}

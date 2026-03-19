@@ -50,10 +50,15 @@ export async function bootstrap(baseDir?: string, options?: BootstrapOptions): P
     lifecycle.onShutdown(() => guard.release());
   }
 
-  // 6. Ready
+  // 6. Track metrics & ready
   lifecycle.transition('ready');
   const startupDurationMs = Math.round(performance.now() - startTime);
   logger.info({ startupDurationMs }, 'Darius ready');
+
+  try {
+    const { trackStartup } = await import('../infrastructure/metrics.js');
+    await trackStartup(startupDurationMs);
+  } catch { /* metrics are best-effort */ }
 
   return { config, logger, lifecycle, startupDurationMs };
 }
