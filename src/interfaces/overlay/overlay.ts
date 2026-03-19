@@ -123,8 +123,13 @@ export function startOverlay(): void {
   fs.writeFileSync(STATE_FILE, `${r}|${g}|${b}|${STATE_TOOLTIPS['off']}`);
 
   proc = spawn('powershell', ['-NoProfile', '-Command', buildOverlayScript()], {
-    stdio: 'ignore',
+    stdio: ['ignore', 'ignore', 'pipe'],
     windowsHide: true,
+  });
+
+  proc.stderr?.on('data', (data: Buffer) => {
+    const msg = data.toString().trim();
+    if (msg) log.warn({ stderr: msg }, 'Overlay error');
   });
 
   proc.on('exit', () => { proc = null; });

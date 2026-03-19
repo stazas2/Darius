@@ -6,11 +6,12 @@ import type { TextToSpeechAdapter } from './tts-adapter.js';
 import { CommandRouter } from '../commands/index.js';
 import { CommandHandler } from '../commands/handler.js';
 import { toSpeechText } from './speech-text.js';
+import { playBeep } from './audio-feedback.js';
 
 export type VoiceState = 'off' | 'idle' | 'listening' | 'transcribing' | 'processing' | 'speaking';
 export type VoiceStateListener = (state: VoiceState) => void;
 
-const WAKE_WORDS = ['дариус', 'дариуc', 'darius', 'дарис', 'дариюс'];
+const WAKE_WORDS = ['дариус', 'дариуc', 'darius', 'дарис', 'дариюс', 'дарус', 'даrius'];
 
 const log = createChildLogger('voice-session');
 
@@ -114,9 +115,9 @@ export class VoiceSessionManager {
           }
         }
 
-        // Also try regex for fuzzy match: дар[иі][уy][сc]
+        // Also try regex for fuzzy match: дар[иіь]?[уюy][сcз]  ("и" optional — STT often drops it)
         if (!matchedWakeWord) {
-          const fuzzy = /дар[иіь][уюy][сcз]/;
+          const fuzzy = /дар[иіь]?[уюy][сcз]/;
           const m = textClean.match(fuzzy) ?? text.match(fuzzy);
           if (m) {
             matchedWakeWord = m[0];
@@ -131,6 +132,7 @@ export class VoiceSessionManager {
         }
 
         log.info({ matchedWakeWord }, 'Wake word detected');
+        playBeep();
 
         // 4. Extract command after wake word
         let commandText = matchText;
@@ -184,6 +186,8 @@ export class VoiceSessionManager {
             const audio = await this.tts.speak(speechText);
             if (this.active) {
               await playAudioBuffer(audio);
+              // Pause after TTS to avoid self-capture (mic picking up speaker)
+              await new Promise((r) => setTimeout(r, 800));
             }
           } catch (err) {
             log.warn({ err: err instanceof Error ? err.message : err }, 'TTS playback failed');
