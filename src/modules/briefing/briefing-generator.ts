@@ -38,8 +38,7 @@ export class BriefingGenerator {
     const speechText = this.buildSpeechText({
       greeting,
       timeText,
-      todoCount: todoTasks.length,
-      urgentCount: urgentTasks.length,
+      tasks: todoTasks,
       meetingCount: context.meetings.length,
       nextMeetingText,
       weatherText,
@@ -54,6 +53,8 @@ export class BriefingGenerator {
         total: todoTasks.length,
         urgent: urgentTasks.length,
         topTasks,
+        notStarted: todoTasks.filter((t) => t.status === 'todo').map((t) => t.title),
+        inProgress: todoTasks.filter((t) => t.status === 'in_progress').map((t) => t.title),
       },
       meetingsSummary: {
         total: context.meetings.length,
@@ -84,8 +85,7 @@ export class BriefingGenerator {
   private buildSpeechText(params: {
     greeting: string;
     timeText: string;
-    todoCount: number;
-    urgentCount: number;
+    tasks: Task[];
     meetingCount: number;
     nextMeetingText: string | null;
     weatherText: string | null;
@@ -94,13 +94,26 @@ export class BriefingGenerator {
 
     parts.push(`${params.greeting}. ${params.timeText}.`);
 
-    if (params.todoCount > 0) {
-      parts.push(`У вас ${this.pluralizeTasks(params.todoCount)} на сегодня.`);
-      if (params.urgentCount > 0) {
-        parts.push(`Из них ${this.pluralizeTasks(params.urgentCount, 'срочных')}.`);
-      }
-    } else {
+    // Group tasks by status
+    const notStarted = params.tasks.filter((t) => t.status === 'todo');
+    const inProgress = params.tasks.filter((t) => t.status === 'in_progress');
+
+    if (notStarted.length === 0 && inProgress.length === 0) {
       parts.push('На сегодня задач нет.');
+    } else {
+      if (notStarted.length > 0) {
+        parts.push(`${this.pluralizeTasks(notStarted.length)} ещё не ${notStarted.length === 1 ? 'начата' : 'начаты'}:`);
+        notStarted.forEach((t, i) => {
+          parts.push(`${this.ordinal(i + 1)} — ${t.title}.`);
+        });
+      }
+
+      if (inProgress.length > 0) {
+        parts.push(`${this.pluralizeTasks(inProgress.length)} в процессе:`);
+        inProgress.forEach((t, i) => {
+          parts.push(`${this.ordinal(i + 1)} — ${t.title}.`);
+        });
+      }
     }
 
     if (params.meetingCount > 0) {
@@ -108,8 +121,6 @@ export class BriefingGenerator {
       if (params.nextMeetingText) {
         parts.push(`Ближайшая: ${params.nextMeetingText}.`);
       }
-    } else {
-      parts.push('Встреч нет.');
     }
 
     if (params.weatherText) {
@@ -117,6 +128,11 @@ export class BriefingGenerator {
     }
 
     return parts.join(' ');
+  }
+
+  private ordinal(n: number): string {
+    const words = ['', 'первая', 'вторая', 'третья', 'четвёртая', 'пятая', 'шестая', 'седьмая', 'восьмая', 'девятая', 'десятая'];
+    return words[n] ?? `${n}-я`;
   }
 
   private pluralizeTasks(count: number, adjective?: string): string {

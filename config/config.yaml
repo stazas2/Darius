@@ -9,16 +9,16 @@ logging:
   pretty: true
 
 providers:
-  # notion:
-  #   databaseId: ${NOTION_DATABASE_ID}
-  #   timeoutMs: 10000
-  #   cacheTtlMs: 300000
-  #   fieldMapping:         # optional — auto-detects if omitted
-  #     title: "Name"       # your title property name
-  #     status: "Status"    # status or select property
-  #     priority: "Priority"
-  #     due: "Due"          # date property
-  #     tags: "Tags"        # multi_select property
+  notion:
+    databaseId: ${NOTION_DATABASE_ID}
+    timeoutMs: 10000
+    cacheTtlMs: 300000
+    fieldMapping:
+      title: "Name"
+      status: "Status"
+      priority: "Priority"
+      due: "Due date"
+      tags: "Multi-select"
 
   # calendar:
   #   icsUrl: ${CALENDAR_ICS_URL}

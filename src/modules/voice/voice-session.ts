@@ -11,6 +11,7 @@ import { playBeep } from './audio-feedback.js';
 export type VoiceState = 'off' | 'idle' | 'listening' | 'transcribing' | 'processing' | 'speaking';
 export type VoiceMode = 'hold' | 'continuous';
 export type VoiceStateListener = (state: VoiceState) => void;
+export type PartialTranscriptListener = (text: string) => void;
 
 const WAKE_WORDS = ['дариус', 'дариуc', 'darius', 'дарис', 'дариюс', 'дарус', 'даrius'];
 const WAKE_REGEX = /дар[иіь]?[уюy][сcз]/;
@@ -20,10 +21,14 @@ const log = createChildLogger('voice-session');
 export class VoiceSessionManager {
   private state: VoiceState = 'off';
   private stateListeners: VoiceStateListener[] = [];
+  private partialListeners: PartialTranscriptListener[] = [];
   private router = new CommandRouter();
   private active = false;
   private mode: VoiceMode;
+
+  // Hold mode: WAV recording + REST STT
   private currentRecording: RecordingHandle | null = null;
+  private holdActive = false;
 
   constructor(
     private stt: SpeechToTextAdapter,
@@ -46,43 +51,58 @@ export class VoiceSessionManager {
     this.stateListeners.push(listener);
   }
 
+  /** Listen for partial transcription updates (real-time text as you speak) */
+  onPartialTranscript(listener: PartialTranscriptListener): void {
+    this.partialListeners.push(listener);
+  }
+
   private setState(state: VoiceState): void {
     this.state = state;
     for (const listener of this.stateListeners) listener(state);
   }
 
-  // ── Hold mode: hotkey press/release ──
+  private emitPartial(text: string): void {
+    for (const listener of this.partialListeners) listener(text);
+  }
+
+  // ── Hold mode: streaming STT ──
 
   onHotkeyPress(): void {
     if (this.mode === 'hold') {
       this.startHoldRecording();
     } else {
-      // Continuous mode: toggle on/off
       this.toggle();
     }
   }
 
   onHotkeyRelease(): void {
     if (this.mode === 'hold') {
-      this.stopHoldRecording();
+      void this.stopHoldRecording();
     }
-    // In continuous mode, release does nothing
   }
 
   private startHoldRecording(): void {
-    if (this.state === 'listening' || this.state === 'transcribing' || this.state === 'processing') return;
+    if (this.holdActive || this.state === 'processing' || this.state === 'speaking') return;
 
+    this.holdActive = true;
     this.active = true;
     this.setState('listening');
     log.info('Hold recording started');
-    this.currentRecording = startRecording(30000); // max 30s
+    this.currentRecording = startRecording(30000);
   }
 
   private async stopHoldRecording(): Promise<void> {
-    if (!this.currentRecording) return;
+    if (!this.holdActive) return;
+    this.holdActive = false;
 
     const handle = this.currentRecording;
     this.currentRecording = null;
+
+    if (!handle) {
+      this.setState('off');
+      this.active = false;
+      return;
+    }
 
     try {
       const recording = await handle.stop();
@@ -94,7 +114,6 @@ export class VoiceSessionManager {
         return;
       }
 
-      // Transcribe
       this.setState('transcribing');
       const transcription = await this.stt.transcribe(recording.buffer);
       const text = transcription.text?.trim();
@@ -107,8 +126,6 @@ export class VoiceSessionManager {
       }
 
       log.info({ text }, 'Hold transcription');
-
-      // In hold mode, no wake word needed — direct command
       await this.processCommand(text);
     } catch (err) {
       log.error({ err: err instanceof Error ? err.message : err }, 'Hold recording error');
@@ -139,6 +156,7 @@ export class VoiceSessionManager {
 
   deactivate(): void {
     this.active = false;
+    this.holdActive = false;
     if (this.currentRecording) {
       this.currentRecording.cancel();
       this.currentRecording = null;
@@ -176,7 +194,6 @@ export class VoiceSessionManager {
         const textClean = text.replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
         log.info({ text: rawText, textClean }, 'Heard');
 
-        // Check wake word
         const wakeMatch = this.findWakeWord(text, textClean);
         if (!wakeMatch) {
           this.setState('idle');
@@ -186,14 +203,12 @@ export class VoiceSessionManager {
         log.info({ matched: wakeMatch.word }, 'Wake word detected');
         playBeep();
 
-        // Extract command after wake word
         let commandText = wakeMatch.text;
         const idx = commandText.indexOf(wakeMatch.word);
         if (idx !== -1) {
           commandText = commandText.slice(idx + wakeMatch.word.length).replace(/^[,.\s]+/, '').trim();
         }
 
-        // If only wake word, record follow-up command
         if (commandText.length < 2) {
           console.log('Слушаю команду...');
           this.setState('listening');
@@ -217,7 +232,7 @@ export class VoiceSessionManager {
     }
   }
 
-  // ── Shared: process a voice command ──
+  // ── Shared ──
 
   private async processCommand(commandText: string): Promise<void> {
     this.setState('processing');
@@ -226,7 +241,6 @@ export class VoiceSessionManager {
     const intent = this.router.route(commandText);
     log.info({ intent: intent.type, entities: intent.entities }, 'Intent resolved');
 
-    // Handle mode switching
     if (intent.type === 'unknown' && /переключ|режим|mode/i.test(commandText)) {
       const newMode = this.mode === 'hold' ? 'continuous' : 'hold';
       this.setMode(newMode);
@@ -255,7 +269,6 @@ export class VoiceSessionManager {
     try {
       const audio = await this.tts.speak(speechText);
       await playAudioBuffer(audio);
-      // Pause after TTS to prevent self-capture
       await new Promise((r) => setTimeout(r, 600));
     } catch (err) {
       log.warn({ err: err instanceof Error ? err.message : err }, 'TTS playback failed');
@@ -268,7 +281,6 @@ export class VoiceSessionManager {
       if (textClean.includes(wwNorm)) return { word: wwNorm, text: textClean };
       if (text.includes(wwNorm)) return { word: wwNorm, text };
     }
-    // Fuzzy regex
     const m = textClean.match(WAKE_REGEX) ?? text.match(WAKE_REGEX);
     if (m) return { word: m[0], text: m.input ?? textClean };
     return null;

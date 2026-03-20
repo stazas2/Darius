@@ -11,15 +11,20 @@ export function formatBriefingForConsole(briefing: DailyBriefing): string {
     lines.push(`  Погода: ${briefing.weatherText}`);
   }
 
-  lines.push(`  Задачи: ${briefing.tasksSummary.total} на сегодня`);
-  if (briefing.tasksSummary.urgent > 0) {
-    lines.push(`    Срочных: ${briefing.tasksSummary.urgent}`);
-  }
-  if (briefing.tasksSummary.topTasks.length > 0) {
-    lines.push('    Топ задачи:');
-    for (const task of briefing.tasksSummary.topTasks) {
-      lines.push(`      • ${task}`);
+  if (briefing.tasksSummary.notStarted.length > 0) {
+    lines.push(`  Не начаты (${briefing.tasksSummary.notStarted.length}):`);
+    for (const task of briefing.tasksSummary.notStarted) {
+      lines.push(`    • ${task}`);
     }
+  }
+  if (briefing.tasksSummary.inProgress.length > 0) {
+    lines.push(`  В процессе (${briefing.tasksSummary.inProgress.length}):`);
+    for (const task of briefing.tasksSummary.inProgress) {
+      lines.push(`    • ${task}`);
+    }
+  }
+  if (briefing.tasksSummary.total === 0) {
+    lines.push('  Задач нет');
   }
 
   lines.push(`  Встречи: ${briefing.meetingsSummary.total}`);

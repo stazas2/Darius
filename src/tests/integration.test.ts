@@ -170,7 +170,10 @@ describe('Integration: full briefing pipeline', () => {
     expect(briefing.meetingsSummary.total).toBe(2);
     expect(briefing.meetingsSummary.nextMeeting).toContain('Standup');
     expect(briefing.weatherText).toContain('12°C');
-    expect(briefing.speechText).toContain('2 задачи');
+    expect(briefing.tasksSummary.notStarted).toHaveLength(1);
+    expect(briefing.tasksSummary.inProgress).toHaveLength(1);
+    expect(briefing.speechText).toContain('не начата');
+    expect(briefing.speechText).toContain('в процессе');
     expect(briefing.speechText).toContain('2 встречи');
   });
 
@@ -247,7 +250,8 @@ describe('Integration: command → response pipeline', () => {
     const router = new CommandRouter();
     const intent = router.route('какие задачи на сегодня?');
     const result = await handler.handle(intent);
-    expect(result.text).toContain('2');
+    expect(result.text).toContain('Не начаты');
+    expect(result.text).toContain('В процессе');
   });
 
   it('handles unknown command gracefully', async () => {

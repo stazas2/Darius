@@ -63,7 +63,9 @@ describe('BriefingGenerator', () => {
     expect(briefing.tasksSummary.total).toBe(4); // excludes done
     expect(briefing.tasksSummary.urgent).toBe(1);
     expect(briefing.tasksSummary.topTasks).toHaveLength(3);
-    expect(briefing.speechText).toContain('4 задачи');
+    expect(briefing.tasksSummary.notStarted).toHaveLength(3);
+    expect(briefing.tasksSummary.inProgress).toHaveLength(1);
+    expect(briefing.speechText).toContain('не начат');
   });
 
   it('handles 1 task correctly (singular)', () => {
@@ -71,7 +73,7 @@ describe('BriefingGenerator', () => {
       tasks: [{ id: '1', source: 'notion', title: 'Solo task', status: 'todo', tags: [] }],
     });
     const briefing = gen.generate(ctx, makeSystem());
-    expect(briefing.speechText).toContain('1 задача');
+    expect(briefing.speechText).toContain('не начата');
   });
 
   it('includes meetings info', () => {

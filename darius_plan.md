@@ -1385,3 +1385,10 @@ Darius в первой реалистичной версии — это не «�
 - voice-enabled orchestration tool.
 
 Именно в таком виде проект реалистично собрать, расширять и красиво показать как сильный инженерный продукт.
+
+---
+
+## 35. Backlog — будущие фичи
+
+### 35.1 Live Transcription Overlay
+Плавающее окно поверх всех приложений, показывающее текст в реальном времени по мере речи (partial → final transcript). Как в EasyDic: WebSocket streaming STT (`scribe_v2_realtime`) отправляет partial_transcript события, overlay показывает текст с анимацией появления. Модули `stt-streaming.ts` и `audio-stream.ts` уже подготовлены — нужно подключить к voice session и создать overlay окно с текстом.

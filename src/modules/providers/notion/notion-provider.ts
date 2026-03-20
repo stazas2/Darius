@@ -53,7 +53,7 @@ export class NotionProvider implements ContextProvider<Task[]> {
     const cached = await getCached<Task[]>(CACHE_KEY);
     if (cached) {
       this.log.debug('Returning cached tasks');
-      return { data: cached, fromCache: true, fetchedAt: new Date(), warnings: [] };
+      return { data: cached.data, fromCache: true, fetchedAt: new Date(), warnings: [] };
     }
 
     try {
@@ -61,33 +61,50 @@ export class NotionProvider implements ContextProvider<Task[]> {
       const mapping = await this.resolveFieldMapping();
       const warnings: string[] = [];
 
-      // Build filter dynamically based on resolved fields
-      const filters: Array<Record<string, unknown>> = [];
-      const todayStr = new Date().toISOString().split('T')[0];
+      // Filter: only "Not started" and "In progress" (exclude "Done")
+      const queryParams: Record<string, unknown> = {};
 
-      if (mapping.due) {
-        filters.push({ property: mapping.due, date: { equals: todayStr } });
-      }
       if (mapping.status) {
-        filters.push({ property: mapping.status, status: { does_not_equal: 'Done' } });
+        // First, discover actual status options to filter correctly
+        const doneStatuses = await this.discoverDoneStatuses(mapping.status);
+        if (doneStatuses.length > 0) {
+          queryParams['filter'] = {
+            and: doneStatuses.map((name) => ({
+              property: mapping.status,
+              status: { does_not_equal: name },
+            })),
+          };
+        }
       }
 
+      // Sort by status (In progress first), then by due date
       const sorts: Array<Record<string, string>> = [];
-      if (mapping.priority) {
-        sorts.push({ property: mapping.priority, direction: 'ascending' });
+      if (mapping.status) {
+        sorts.push({ property: mapping.status, direction: 'ascending' });
       }
-
-      const queryParams: Record<string, unknown> = {
-        database_id: this.config.databaseId,
-      };
-      if (filters.length > 0) {
-        queryParams['filter'] = filters.length === 1 ? filters[0] : { or: filters };
+      if (mapping.due) {
+        sorts.push({ property: mapping.due, direction: 'ascending' });
       }
       if (sorts.length > 0) {
         queryParams['sorts'] = sorts;
       }
 
-      const response = await this.client.databases.query(queryParams as Parameters<typeof this.client.databases.query>[0]);
+      // Use fetch directly — SDK's query() can fail for inline databases
+      const apiKey = process.env['NOTION_API_KEY']!;
+      const res = await fetch(`https://api.notion.com/v1/databases/${this.config.databaseId}/query`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Notion-Version': '2022-06-28',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(queryParams),
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        throw new Error(`Notion query failed ${res.status}: ${body}`);
+      }
+      const response = await res.json() as { results: Array<Record<string, unknown>> };
       const tasks: Task[] = response.results.map((page) => this.mapPageToTask(page, mapping));
 
       await setCache(CACHE_KEY, tasks, this.config.cacheTtlMs);
@@ -102,13 +119,30 @@ export class NotionProvider implements ContextProvider<Task[]> {
 
   /** Discover database schema — returns all properties with types */
   async discoverSchema(): Promise<Array<{ name: string; type: string }>> {
+    // Try retrieve first (works for full-page databases)
     const db = await this.client.databases.retrieve({ database_id: this.config.databaseId });
-    const props = (db as { properties: Record<string, { type: string }> }).properties;
+    const dbProps = (db as { properties?: Record<string, { type: string }> }).properties;
 
-    return Object.entries(props).map(([name, prop]) => ({
-      name,
-      type: prop.type,
-    }));
+    if (dbProps) {
+      return Object.entries(dbProps).map(([name, prop]) => ({ name, type: prop.type }));
+    }
+
+    // For inline databases: properties not in retrieve, get from first page
+    this.log.debug('No properties in retrieve, querying first page');
+    const res = await fetch(`https://api.notion.com/v1/databases/${this.config.databaseId}/query`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${process.env['NOTION_API_KEY']}`,
+        'Notion-Version': '2022-06-28',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ page_size: 1 }),
+    });
+    const data = await res.json() as { results?: Array<{ properties: Record<string, { type: string }> }> };
+    const page = data.results?.[0];
+    if (!page?.properties) throw new Error('Cannot discover schema: no pages in database');
+
+    return Object.entries(page.properties).map(([name, prop]) => ({ name, type: prop.type }));
   }
 
   /** Resolve field mapping: use explicit config, or auto-detect from DB schema */
@@ -162,6 +196,55 @@ export class NotionProvider implements ContextProvider<Task[]> {
     return this.resolvedMapping;
   }
 
+  /** Find actual "done" status option names in the database */
+  private async discoverDoneStatuses(statusProp: string): Promise<string[]> {
+    try {
+      const db = await this.client.databases.retrieve({ database_id: this.config.databaseId });
+      const props = (db as { properties?: Record<string, { status?: { options: Array<{ name: string }> } }> }).properties;
+      const statusOptions = props?.[statusProp]?.status?.options ?? [];
+
+      if (statusOptions.length === 0) {
+        // Inline DB fallback: query all unique statuses from pages
+        return this.discoverDoneStatusesFromPages(statusProp);
+      }
+
+      const donePatterns = ['done', 'complete', 'готов', 'выполн'];
+      return statusOptions
+        .filter((o) => donePatterns.some((p) => o.name.toLowerCase().includes(p)))
+        .map((o) => o.name);
+    } catch {
+      return this.discoverDoneStatusesFromPages(statusProp);
+    }
+  }
+
+  private async discoverDoneStatusesFromPages(statusProp: string): Promise<string[]> {
+    try {
+      // Query a few pages and find unique status values that look like "done"
+      const res = await fetch(`https://api.notion.com/v1/databases/${this.config.databaseId}/query`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${process.env['NOTION_API_KEY']}`,
+          'Notion-Version': '2022-06-28',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ page_size: 100 }),
+      });
+      const data = await res.json() as { results?: Array<Record<string, unknown>> };
+      const statuses = new Set<string>();
+      for (const page of data.results ?? []) {
+        const props = (page as { properties: Record<string, unknown> }).properties;
+        const sp = props[statusProp] as { status?: { name?: string } } | undefined;
+        const name = sp?.status?.name;
+        if (name) statuses.add(name);
+      }
+
+      const donePatterns = ['done', 'complete', 'готов', 'выполн'];
+      return [...statuses].filter((s) => donePatterns.some((p) => s.toLowerCase().includes(p)));
+    } catch {
+      return ['Выполнено', 'Complete']; // safe fallback
+    }
+  }
+
   private mapPageToTask(page: Record<string, unknown>, mapping: Required<NotionFieldMapping>): Task {
     const props = (page as { properties: Record<string, unknown> }).properties ?? {};
 
@@ -189,9 +272,10 @@ export class NotionProvider implements ContextProvider<Task[]> {
     if (!statusProp || typeof statusProp !== 'object') return 'todo';
     const obj = statusProp as { status?: { name?: string }; select?: { name?: string } };
     const name = (obj.status?.name ?? obj.select?.name ?? '').toLowerCase();
-    if (name.includes('done') || name.includes('complete') || name.includes('готов')) return 'done';
-    if (name.includes('progress') || name.includes('doing') || name.includes('работ')) return 'in_progress';
+    if (name.includes('done') || name.includes('complete') || name.includes('готов') || name.includes('выполн')) return 'done';
+    if (name.includes('progress') || name.includes('doing') || name.includes('процесс')) return 'in_progress';
     if (name.includes('block') || name.includes('блок')) return 'blocked';
+    if (name.includes('not started') || name.includes('не начат') || name.includes('todo') || name.includes('to-do') || name.includes('запланир')) return 'todo';
     return 'todo';
   }
 

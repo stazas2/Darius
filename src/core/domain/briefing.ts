@@ -13,6 +13,8 @@ export interface DailyBriefing {
     total: number;
     urgent: number;
     topTasks: string[];
+    notStarted: string[];
+    inProgress: string[];
   };
   meetingsSummary: {
     total: number;

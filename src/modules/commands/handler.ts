@@ -84,23 +84,56 @@ export class CommandHandler {
   }
 
   private async handleTasks(): Promise<CommandResult> {
-    const { briefing } = await this.getBriefing();
-    const { tasksSummary } = briefing;
-
-    if (tasksSummary.total === 0) {
-      return { text: 'На сегодня задач нет.', speechText: 'На сегодня задач нет.' };
+    // Fetch only tasks, no weather/meetings needed
+    const tasksProvider = this.providerFactories.tasks?.();
+    if (!tasksProvider || !tasksProvider.isEnabled()) {
+      return { text: 'Notion не настроен.', speechText: 'Notion не настроен.' };
     }
 
-    const lines = [`Задач на сегодня: ${tasksSummary.total}`];
-    if (tasksSummary.urgent > 0) lines.push(`Срочных: ${tasksSummary.urgent}`);
-    if (tasksSummary.topTasks.length > 0) {
-      lines.push('');
-      for (const t of tasksSummary.topTasks) {
+    let tasks: import('../../core/domain/task.js').Task[];
+    try {
+      const result = await tasksProvider.fetch();
+      tasks = result.data;
+    } catch {
+      return { text: 'Не удалось загрузить задачи.', speechText: 'Не удалось загрузить задачи.' };
+    }
+
+    const notStarted = tasks.filter(t => t.status === 'todo').map(t => t.title);
+    const inProgress = tasks.filter(t => t.status === 'in_progress').map(t => t.title);
+    const total = notStarted.length + inProgress.length;
+
+    if (total === 0) {
+      return { text: 'Задач нет.', speechText: 'Задач нет.' };
+    }
+
+    const lines: string[] = [];
+    const speechParts: string[] = [];
+
+    if (notStarted.length > 0) {
+      lines.push(`Не начаты (${notStarted.length}):`);
+      const word = notStarted.length === 1 ? 'задача ещё не начата' :
+        notStarted.length <= 4 ? 'задачи ещё не начаты' : 'задач ещё не начаты';
+      speechParts.push(`${notStarted.length} ${word}:`);
+      notStarted.forEach((t, i) => {
         lines.push(`  • ${t}`);
-      }
+        const ord = ['', 'первая', 'вторая', 'третья', 'четвёртая', 'пятая'][i + 1] ?? `${i + 1}-я`;
+        speechParts.push(`${ord} — ${t}.`);
+      });
     }
-    const text = lines.join('\n');
-    return { text, speechText: `У вас ${tasksSummary.total} задач на сегодня.` };
+
+    if (inProgress.length > 0) {
+      lines.push(`В процессе (${inProgress.length}):`);
+      const word = inProgress.length === 1 ? 'задача в процессе' :
+        inProgress.length <= 4 ? 'задачи в процессе' : 'задач в процессе';
+      speechParts.push(`${inProgress.length} ${word}:`);
+      inProgress.forEach((t, i) => {
+        lines.push(`  • ${t}`);
+        const ord = ['', 'первая', 'вторая', 'третья', 'четвёртая', 'пятая'][i + 1] ?? `${i + 1}-я`;
+        speechParts.push(`${ord} — ${t}.`);
+      });
+    }
+
+    return { text: lines.join('\n'), speechText: speechParts.join(' ') };
   }
 
   private async handleMeetings(): Promise<CommandResult> {
@@ -119,14 +152,19 @@ export class CommandHandler {
   }
 
   private async handleWeather(): Promise<CommandResult> {
-    const { briefing } = await this.getBriefing();
-
-    if (!briefing.weatherText) {
-      return { text: 'Погода недоступна.', speechText: 'Данные о погоде сейчас недоступны.' };
+    const weatherProvider = this.providerFactories.weather?.();
+    if (!weatherProvider || !weatherProvider.isEnabled()) {
+      return { text: 'Погода не настроена.', speechText: 'Погода не настроена.' };
     }
 
-    const text = `Погода: ${briefing.weatherText}`;
-    return { text, speechText: `На улице ${briefing.weatherText}.` };
+    try {
+      const result = await weatherProvider.fetch();
+      const w = result.data;
+      const text = `${w.temperatureC} градусов, ${w.condition}, ветер ${w.windKph} км/ч`;
+      return { text: `Погода: ${text}`, speechText: `На улице ${text}.` };
+    } catch {
+      return { text: 'Погода недоступна.', speechText: 'Данные о погоде сейчас недоступны.' };
+    }
   }
 
   private handleHelp(): CommandResult {
